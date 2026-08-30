@@ -36,6 +36,10 @@ namespace KmsClientManager
             "DiscoveredKeyManagementServiceMachineName, DiscoveredKeyManagementServiceMachinePort " +
             "FROM SoftwareLicensingService";
 
+        internal const string OfficeRouteProjection =
+            "SELECT ID, KeyManagementServiceMachine, KeyManagementServicePort, " +
+            "DiscoveredKeyManagementServiceMachineName, DiscoveredKeyManagementServiceMachinePort ";
+
         private const string OfficeProtectionRegistryPath = @"SOFTWARE\Microsoft\OfficeSoftwareProtectionPlatform";
         private static readonly TimeSpan WmiTimeout = TimeSpan.FromSeconds(8);
         private static readonly TimeSpan VNextTimeout = TimeSpan.FromSeconds(15);
@@ -47,6 +51,14 @@ namespace KmsClientManager
         };
         private static readonly string[] WindowsRouteFields =
         {
+            "KeyManagementServiceMachine",
+            "KeyManagementServicePort",
+            "DiscoveredKeyManagementServiceMachineName",
+            "DiscoveredKeyManagementServiceMachinePort"
+        };
+        private static readonly string[] OfficeRouteFields =
+        {
+            "ID",
             "KeyManagementServiceMachine",
             "KeyManagementServicePort",
             "DiscoveredKeyManagementServiceMachineName",
@@ -161,14 +173,39 @@ namespace KmsClientManager
             }
 
             KmsRoute officeRoute;
-            if (!TryReadOfficeRoute(officeScripts.UniquePath, out officeRoute))
+            bool officeRouteIsAuthoritative;
+            bool officeRouteTimedOut = false;
+            if (HasOfficeKmsProducts(officeProducts)
+                && TryReadOfficeProductRoute(
+                    officeProducts,
+                    out officeRoute,
+                    out officeRouteTimedOut,
+                    cancellationToken))
             {
-                officeRoute = KmsRoute.Ambiguous();
-                AddError(errors, "OFFICE_ROUTE_READ_FAILED", "The Office KMS route could not be read reliably.");
+                officeRouteIsAuthoritative = true;
             }
-            else if (officeRoute.IsAmbiguous)
+            else
             {
-                AddError(errors, "OFFICE_ROUTE_AMBIGUOUS", "The 32-bit and 64-bit Office KMS routes do not agree.");
+                officeRouteIsAuthoritative = false;
+                if (!TryReadOfficeRegistryRoute(officeScripts.UniquePath, out officeRoute))
+                {
+                    officeRoute = KmsRoute.Ambiguous();
+                }
+
+                if (HasOfficeKmsProducts(officeProducts))
+                {
+                    AddError(
+                        errors,
+                        officeRouteTimedOut ? "OFFICE_ROUTE_TIMEOUT" : "OFFICE_ROUTE_READ_FAILED",
+                        officeRouteTimedOut
+                            ? "The authoritative Office KMS route query timed out."
+                            : "The authoritative Office KMS route could not be read reliably.");
+                }
+            }
+
+            if (officeRoute.IsAmbiguous)
+            {
+                AddError(errors, "OFFICE_ROUTE_AMBIGUOUS", "The eligible Office products do not report one common KMS route.");
             }
 
             IList<Microsoft365LicenseRecord> microsoft365Products = includeMicrosoft365
@@ -188,6 +225,12 @@ namespace KmsClientManager
                 officeProviderConflict,
                 officeScripts.Candidates.Count,
                 officeRoute.IsAmbiguous);
+            if (officeEligibility.IsEligible && !officeRouteIsAuthoritative)
+            {
+                officeEligibility = EligibilityInfo.Ineligible(
+                    "OFFICE_ROUTE_UNRELIABLE",
+                    "The Office KMS route could not be verified from the active licensing provider.");
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
             return new InventorySnapshot(
@@ -198,6 +241,7 @@ namespace KmsClientManager
                 microsoft365Products,
                 windowsRoute,
                 officeRoute,
+                officeRouteIsAuthoritative,
                 officeScripts.UniquePath,
                 windowsEligibility,
                 officeEligibility,
@@ -339,7 +383,7 @@ namespace KmsClientManager
                 out route);
         }
 
-        private static bool TryReadOfficeRoute(string officeScriptPath, out KmsRoute route)
+        private static bool TryReadOfficeRegistryRoute(string officeScriptPath, out KmsRoute route)
         {
             route = KmsRoute.DnsDiscovery();
             List<OfficeRegistryRouteRecord> records = new List<OfficeRegistryRouteRecord>();
@@ -416,6 +460,241 @@ namespace KmsClientManager
 
             route = first;
             return true;
+        }
+
+        private static bool HasOfficeKmsProducts(IList<ProductLicenseRecord> products)
+        {
+            if (products == null)
+            {
+                return false;
+            }
+
+            for (int index = 0; index < products.Count; index++)
+            {
+                ProductLicenseRecord product = products[index];
+                if (product != null && product.Channel == LicenseChannel.VolumeKmsClient)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal static bool TryBuildOfficeRouteQuery(
+            IList<ProductLicenseRecord> products,
+            out string query,
+            out IList<string> expectedProductIds)
+        {
+            query = string.Empty;
+            List<string> identifiers = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (products != null)
+            {
+                for (int index = 0; index < products.Count; index++)
+                {
+                    ProductLicenseRecord product = products[index];
+                    if (product == null || product.Channel != LicenseChannel.VolumeKmsClient)
+                    {
+                        continue;
+                    }
+
+                    Guid parsed;
+                    if (!Guid.TryParse(product.ProductId, out parsed))
+                    {
+                        expectedProductIds = identifiers;
+                        return false;
+                    }
+
+                    string canonical = parsed.ToString("D");
+                    if (seen.Add(canonical))
+                    {
+                        identifiers.Add(canonical);
+                    }
+                }
+            }
+
+            expectedProductIds = identifiers;
+            if (identifiers.Count == 0)
+            {
+                return false;
+            }
+
+            List<string> predicates = new List<string>();
+            for (int index = 0; index < identifiers.Count; index++)
+            {
+                predicates.Add("ID='" + identifiers[index] + "'");
+            }
+
+            query = OfficeRouteProjection
+                + "FROM SoftwareLicensingProduct "
+                + "WHERE ApplicationID='" + OfficeApplicationId + "' AND ("
+                + string.Join(" OR ", predicates.ToArray())
+                + ")";
+            return true;
+        }
+
+        private static bool TryReadOfficeProductRoute(
+            IList<ProductLicenseRecord> products,
+            out KmsRoute route,
+            out bool timedOut,
+            CancellationToken cancellationToken)
+        {
+            route = KmsRoute.Ambiguous();
+            timedOut = false;
+            string query;
+            IList<string> expectedProductIds;
+            if (!TryBuildOfficeRouteQuery(products, out query, out expectedProductIds))
+            {
+                return false;
+            }
+
+            WmiQueryResult queryResult = BoundedWmiQuery.Execute(
+                query,
+                OfficeRouteFields,
+                WmiTimeout,
+                cancellationToken);
+            timedOut = queryResult.TimedOut;
+            if (!queryResult.Succeeded)
+            {
+                return false;
+            }
+
+            return TryResolveOfficeProductRoutes(expectedProductIds, queryResult.Rows, out route);
+        }
+
+        internal static bool TryResolveOfficeProductRoutesForTest(
+            IList<ProductLicenseRecord> products,
+            IList<WmiQueryRow> rows,
+            out KmsRoute route)
+        {
+            route = KmsRoute.Ambiguous();
+            string ignoredQuery;
+            IList<string> expectedProductIds;
+            if (!TryBuildOfficeRouteQuery(products, out ignoredQuery, out expectedProductIds)
+                || rows == null
+                || rows.Count != expectedProductIds.Count)
+            {
+                return false;
+            }
+
+            return TryResolveOfficeProductRoutes(expectedProductIds, rows, out route);
+        }
+
+        private static bool TryResolveOfficeProductRoutes(
+            IList<string> expectedProductIds,
+            IList<WmiQueryRow> rows,
+            out KmsRoute route)
+        {
+            route = KmsRoute.Ambiguous();
+            if (expectedProductIds == null
+                || expectedProductIds.Count == 0
+                || rows == null
+                || rows.Count != expectedProductIds.Count)
+            {
+                return false;
+            }
+
+            HashSet<string> expected = new HashSet<string>(expectedProductIds, StringComparer.OrdinalIgnoreCase);
+            HashSet<string> returned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            KmsRoute agreedRoute = null;
+            for (int index = 0; index < rows.Count; index++)
+            {
+                WmiQueryRow row = rows[index];
+                Guid parsed;
+                if (!Guid.TryParse(ReadSafeString(row, "ID"), out parsed))
+                {
+                    return false;
+                }
+
+                string canonical = parsed.ToString("D");
+                if (!expected.Contains(canonical) || !returned.Add(canonical))
+                {
+                    return false;
+                }
+
+                KmsRoute candidate;
+                if (!TryReadRouteFields(row, out candidate))
+                {
+                    return false;
+                }
+
+                if (agreedRoute == null)
+                {
+                    agreedRoute = candidate;
+                }
+                else if (!AreEquivalentRoutes(agreedRoute, candidate))
+                {
+                    if (IsDefaultDnsRoute(agreedRoute) && IsDefaultDnsRoute(candidate))
+                    {
+                        agreedRoute = KmsRoute.DnsDiscovery();
+                    }
+                    else
+                    {
+                        route = KmsRoute.Ambiguous();
+                        return true;
+                    }
+                }
+            }
+
+            route = agreedRoute;
+            return agreedRoute != null && returned.Count == expected.Count;
+        }
+
+        private static bool TryReadRouteFields(WmiQueryRow row, out KmsRoute route)
+        {
+            string configuredHost = ReadRouteString(row, "KeyManagementServiceMachine");
+            int? configuredPort = ReadNullablePort(row, "KeyManagementServicePort");
+            string discoveredHost = ReadRouteString(row, "DiscoveredKeyManagementServiceMachineName");
+            int? discoveredPort = ReadNullablePort(row, "DiscoveredKeyManagementServiceMachinePort");
+
+            if (!string.IsNullOrEmpty(configuredHost))
+            {
+                return TryCreateRoute(configuredHost, configuredPort, KmsRouteSource.Configured, out route);
+            }
+
+            if (configuredPort.HasValue && configuredPort.Value != 1688)
+            {
+                return TryCreateRoute(string.Empty, configuredPort, KmsRouteSource.None, out route);
+            }
+
+            if (!string.IsNullOrEmpty(discoveredHost))
+            {
+                return TryCreateRoute(discoveredHost, discoveredPort, KmsRouteSource.DnsDiscovered, out route);
+            }
+
+            return TryCreateRoute(
+                string.Empty,
+                configuredPort ?? discoveredPort,
+                KmsRouteSource.None,
+                out route);
+        }
+
+        private static bool AreEquivalentRoutes(KmsRoute left, KmsRoute right)
+        {
+            if (left == null
+                || right == null
+                || left.Source != right.Source
+                || !string.Equals(left.Host, right.Host, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (left.Source == KmsRouteSource.Configured)
+            {
+                return (left.Port ?? 1688) == (right.Port ?? 1688);
+            }
+
+            return left.Port == right.Port;
+        }
+
+        private static bool IsDefaultDnsRoute(KmsRoute route)
+        {
+            return route != null
+                && (route.Source == KmsRouteSource.DnsDiscovered
+                    || (route.Source == KmsRouteSource.None
+                        && string.IsNullOrEmpty(route.Host)
+                        && (!route.Port.HasValue || route.Port.Value == 1688)));
         }
 
         private static OfficeRegistryRouteRecord ReadOfficeRouteView(RegistryView view)

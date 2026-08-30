@@ -34,6 +34,7 @@ namespace KmsClientManager.Tests
             IList<ProductLicenseRecord> officeProducts = null,
             KmsRoute windowsRoute = null,
             KmsRoute officeRoute = null,
+            bool officeRouteIsAuthoritative = true,
             EligibilityInfo windowsEligibility = null,
             EligibilityInfo officeEligibility = null,
             string officeScriptPath = null,
@@ -42,6 +43,15 @@ namespace KmsClientManager.Tests
         {
             IList<ProductLicenseRecord> windows = windowsProducts ?? new List<ProductLicenseRecord>();
             IList<ProductLicenseRecord> office = officeProducts ?? new List<ProductLicenseRecord>();
+            EligibilityInfo resolvedOfficeEligibility = officeEligibility
+                ?? LicenseEligibilityEvaluator.EvaluateOffice(office, true, false, 1, officeRoute != null && officeRoute.IsAmbiguous);
+            if (resolvedOfficeEligibility.IsEligible && !officeRouteIsAuthoritative)
+            {
+                resolvedOfficeEligibility = EligibilityInfo.Ineligible(
+                    "OFFICE_ROUTE_UNRELIABLE",
+                    "The Office KMS route could not be verified from the active licensing provider.");
+            }
+
             return new InventorySnapshot(
                 DateTime.UtcNow,
                 new WindowsSystemInfo("Fixture Windows", "10.0", "99999", true),
@@ -50,9 +60,10 @@ namespace KmsClientManager.Tests
                 microsoft365Products ?? new List<Microsoft365LicenseRecord>(),
                 windowsRoute ?? KmsRoute.DnsDiscovery(),
                 officeRoute ?? KmsRoute.DnsDiscovery(),
+                officeRouteIsAuthoritative,
                 officeScriptPath ?? string.Empty,
                 windowsEligibility ?? LicenseEligibilityEvaluator.EvaluateWindows(windows, true),
-                officeEligibility ?? LicenseEligibilityEvaluator.EvaluateOffice(office, true, false, 1, false),
+                resolvedOfficeEligibility,
                 errors ?? new List<InventoryError>());
         }
     }

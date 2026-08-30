@@ -9,7 +9,7 @@
 KMS Client Manager 是一個本機、輕量、x64 WinForms 用戶端工具。它只負責：
 
 - 讀取 Windows、Office、Project、Visio 與 Microsoft 365 Apps 的授權狀態。
-- 顯示 Windows 與 Office 目前明確指定、由登錄取得或經 DNS 探索的 KMS 路由。
+- 顯示 Windows 目前明確指定或經 DNS 探索的 KMS 路由，以及由 modern `SoftwareLicensingProduct` 對精確合格產品集合驗證的 Office KMS 路由。Office 登錄值只作內部、非權威備援，不可用於操作，UI 也不顯示。
 - 對已經是合法 Volume KMS Client、且狀態能明確判斷的 Windows 或 Office 執行有限的路由與啟用操作。
 
 下列能力不屬於本專案，維護時不得加入：
@@ -80,7 +80,7 @@ MainForm ── ElevationLauncher
       └─ PrivilegedActionRunner
           ├─ WindowsLicensingActions ── WMI methods
           └─ OfficeLicensingActions ── fixed OSPP.VBS switches
-              └─ re-read, verify, and target-local rollback
+              └─ exact-ID WMI re-read, bounded retry, and target-local rollback
 ```
 
 一般程序不直接執行授權變更。提權程序不信任一般程序先前取得的資格結果，而是重新讀取 inventory、重新驗證輸入與工具路徑。
@@ -90,22 +90,22 @@ MainForm ── ElevationLauncher
 | 檔案 | 主要責任 |
 | --- | --- |
 | `Program.cs` | 拒絕一般公開命令列；辨識嚴格的 `--elevated` 內部模式；檢查系統管理員身分；顯示每目標結果。 |
-| `MainForm.cs` | 建立全英文 UI、管理 refresh／operation 狀態、顯示 snapshot、只讓合格目標可選、啟動一次 UAC 後重新整理。 |
+| `MainForm.cs` | 建立全英文 UI、管理 refresh／operation 狀態、顯示 snapshot、在使用者明確授權前不選取任何目標、只讓合格目標可選、啟動一次 UAC 後重新整理。 |
 | `Core/Models.cs` | 定義 immutable-style inventory、route、eligibility、error 與產品模型。 |
-| `Core/LicenseInventoryReader.cs` | 協調 Windows、Office、Microsoft 365 的唯讀查詢，彙整錯誤並產生 snapshot。 |
+| `Core/LicenseInventoryReader.cs` | 協調 Windows、Office、Microsoft 365 的唯讀查詢；以 modern Office provider 對精確 canonical ID 集合重讀權威 route，彙整錯誤並產生 snapshot。 |
 | `Core/BoundedWmiQuery.cs` | 使用 observer 非同步收集明確欄位，限制列數並提供呼叫端硬逾時／取消。 |
 | `Core/BoundedProcessRunner.cs` | 執行有逾時、輸出大小及完整性限制的固定外部程序。 |
 | `Core/LicenseParsers.cs` | 將數值狀態及通道映射為 enum；以 fail-closed 方式解析 Microsoft 365 輸出並偵測敏感資料。 |
 | `Core/OfficeProviderMerger.cs` | 依產品 GUID 去除 modern／legacy Office provider 重複資料；衝突時標記不可靠。 |
 | `Core/LicenseEligibilityEvaluator.cs` | 決定 Windows／Office 是否可操作，所有混合、未知或不可靠狀態都唯讀。 |
 | `Core/TrustedPathResolver.cs` | 限制官方工具位置，驗證 containment、reparse point、owner 與 ACL。 |
-| `Core/OfficeRegistryViewSelector.cs` | 依唯一受信任 Office 腳本所在的 Program Files 根目錄選擇 32／64 位元登錄 view。 |
+| `Core/OfficeRegistryViewSelector.cs` | 依唯一受信任 Office 腳本所在的 Program Files 根目錄判斷 Office 位元數，供固定 `cscript.exe` 與非權威登錄備援 view 選擇使用。 |
 | `Core/EndpointValidator.cs` | 驗證並正規化 ASCII DNS、單標籤名稱、FQDN、IPv4 與連接埠。 |
 | `Actions/ElevatedCommandLine.cs` | 定義唯一允許的提權文法、固定順序及 canonical serialization。 |
 | `Actions/AdministratorContext.cs` | 檢查 token 與透過 `runas` 啟動同一個 EXE；辨識 UAC 取消。 |
 | `Actions/PrivilegedActionRunner.cs` | 在提權後重新驗證 request／資格／工具，分別協調 Windows 與 Office。 |
-| `Actions/WindowsLicensingActions.cs` | Windows KMS route transaction、指定 Activation ID 啟用、重讀驗證及 rollback。 |
-| `Actions/OfficeLicensingActions.cs` | 固定 OSPP 操作、route transaction、結果清理、重讀驗證及 rollback。 |
+| `Actions/WindowsLicensingActions.cs` | Windows KMS route transaction、WMI method result 語意、指定 Activation ID 啟用、direct／fresh postcondition 重讀驗證及 rollback。 |
+| `Actions/OfficeLicensingActions.cs` | 固定 OSPP 操作、modern provider exact-ID route transaction、結果清理、有限重讀驗證、位元數相符的 `cscript.exe` 及 rollback。 |
 | `Actions/ActionResult.cs` | 安全結果碼、每目標成功狀態及 bitwise process exit code。 |
 
 ## 5. 主要資料模型
@@ -122,7 +122,7 @@ MainForm ── ElevationLauncher
 | `KmsRoute` | 主機、可選連接埠、來源及 ambiguity；`DisplayText` 只呈現已驗證路由。 |
 | `EligibilityInfo` | `IsEligible`、穩定 reason code、英文說明及操作所需產品 ID。 |
 | `InventoryError` | 可安全顯示的固定錯誤碼與非敏感訊息。 |
-| `InventorySnapshot` | 單次讀取的 UTC 時間、系統資訊、產品集合、路由、受信任 Office script、資格與錯誤；集合會複製為唯讀。 |
+| `InventorySnapshot` | 單次讀取的 UTC 時間、系統資訊、產品集合、路由、Office route 是否來自權威 provider、受信任 Office script、資格與錯誤；集合會複製為唯讀。非權威 Office route 不得成為可操作或可見路由。 |
 | `ElevatedRequest` | 僅包含固定 action、targets，以及只供 `set-activate` 使用的 host／port。 |
 | `ActionResult` | 每目標結果；不得放入原始 WMI、OSPP 或 PowerShell 輸出。 |
 
@@ -138,11 +138,13 @@ MainForm ── ElevationLauncher
 4. 以固定 `ApplicationID` 及明確欄位查詢 Windows、modern Office 與 legacy Office licensing provider。查詢排除 SKU 未安裝狀態，但不能用 `LicenseStatus > 0`，因為未啟用但已安裝的合法 KMS client 仍須被辨識。
 5. `BoundedWmiQuery` 最多接收 256 筆，只複製允許欄位，呼叫端硬逾時為 8 秒，取消或逾時即 fail closed。legacy Office WMI class 不存在是允許的情境；其他失敗不是空安裝的證明。
 6. `OfficeProviderMerger` 依 canonical GUID 合併 modern／legacy provider。相同 ID 的通道、狀態或 add-on 不一致，或 ID 無法解析時，將 provider 視為衝突。
-7. 尋找唯一受信任的 Office script，再依其安裝根目錄決定 Office 登錄 view；無法決定時才比較可用的 32／64 位元 route。分歧或格式錯誤形成 ambiguous route。
-8. Windows route 從唯一 `SoftwareLicensingService` 讀取；明確設定優先，其次 DNS discovered route，最後是 DNS discovery。
-9. 若一般 inventory 包含 Microsoft 365，執行第 7 節所述的唯讀隱私管線。
-10. `LicenseEligibilityEvaluator` 只在所有必要資料都可靠時產生 eligible 結果。
-11. 建立 `InventorySnapshot`。UI 只使用 snapshot 與固定 presentation 方法，不直接重查系統。
+7. 尋找唯一受信任的 Office script，並從其固定 Program Files 根目錄判斷 Office 位元數。將合併後的 Volume KMS Client Activation ID 解析、去重並正規化為精確 canonical GUID 集合。
+8. Office route 只以 modern `SoftwareLicensingProduct` 作為權威來源。查詢固定 Office `ApplicationID` 與上述每個 exact ID，只投影 `ID`、設定的 KMS host／port 與探索到的 KMS host／port；每個預期 ID 必須恰好回傳一次，且所有產品必須報告相同語意 route。
+9. 權威 Office WMI route 無法可靠取得時，才依 Office 位元數讀取對應登錄 view 作內部非權威備援。此值不顯示於 UI、不能讓 Office 合格，也不能驗證操作或 rollback。
+10. Windows route 從唯一 `SoftwareLicensingService` 讀取；明確設定優先，其次 DNS discovered route，最後是 DNS discovery。
+11. 若一般 inventory 包含 Microsoft 365，執行第 7 節所述的唯讀隱私管線。
+12. `LicenseEligibilityEvaluator` 只在所有必要資料都可靠時產生 eligible 結果。
+13. 建立 `InventorySnapshot`。UI 只使用 snapshot 與固定 presentation 方法，不直接重查系統；非權威 Office route 以無法可靠讀取呈現，不顯示登錄 host／port。
 
 錯誤以 `InventoryError` 累積，讓部分可讀資料仍可顯示；但與某目標資格有關的錯誤必須使該目標保持唯讀。空集合與「查詢失敗」在 UI 中必須顯示不同訊息。
 
@@ -158,7 +160,7 @@ Windows 可操作必須同時符合：
 Office 可操作必須同時符合：
 
 - modern 與 legacy provider 查詢可靠且彼此無衝突；
-- 恰有一個受信任 `OSPP.VBS`，route 不 ambiguous；
+- 恰有一個受信任 `OSPP.VBS`，且 modern `SoftwareLicensingProduct` 對精確 canonical 合格 ID 集合回報一個權威、非 ambiguous 的共同 route；
 - 至少一筆 Office／Project／Visio 記錄，全部為可辨識的 `VolumeKmsClient` 且 ID 有效；
 - 不含 Retail、MAK、Subscription、其他 Volume 或 Unknown 混合通道。
 
@@ -205,12 +207,12 @@ UAC 被取消時以 Win32 error 1223 辨識，回到一般 UI 並明確顯示未
 
 對會改變 route 的目標，交易原則是：
 
-1. 擷取原始 route。
+1. 擷取原始 route；Office 只接受來自 modern provider 的權威 route。
 2. 套用固定變更。
-3. 從直接介面及／或全新 inventory 重新讀取 route。
+3. 從直接介面與全新 inventory 重新讀取 route；Office 必須保有完全相同的 canonical 合格 ID 集合與資格。
 4. 執行指定產品啟用。
-5. 再讀 inventory，確認正確產品確實為 Licensed。
-6. 任一步驟失敗時，只回復該目標原始 route，並再次驗證 rollback。
+5. 再讀 inventory，確認精確產品集合未變且正確產品確實為 Licensed。
+6. 任一步驟失敗時，只回復該目標原始 route，並透過與操作驗證相同的 provider 再次驗證 rollback。
 
 `Activate Now` 不改 route，因此失敗時沒有 route rollback。不得只依 WMI method return、script exit code 或程序是否啟動來宣告成功。
 
@@ -226,20 +228,35 @@ Windows 只使用本機 `root\cimv2` 的官方 Software Protection WMI 類別：
 - `SoftwareLicensingService.ClearKeyManagementServicePort`
 - 精確選定 `SoftwareLicensingProduct` 的 `Activate()`
 
-服務與產品查詢都必須得到恰好一個物件，method return 必須為 0，WMI options 設 8 秒逾時。啟用查詢只能使用先前驗證過的 canonical GUID，不能改為名稱比對或廣泛啟用。
+服務與產品查詢都必須得到恰好一個物件，WMI options 設 8 秒逾時。啟用查詢只能使用先前驗證過的 canonical GUID，不能改為名稱比對或廣泛啟用。
+
+`SoftwareLicensingService` 與 `SoftwareLicensingProduct` method output 必須依下列語意處理：
+
+- output 中存在可解析的 `ReturnValue` 時，非零值立即代表 method 失敗；零值只代表 provider 沒有回報已知 method failure，不能單獨證明要求的系統狀態已完成。
+- output 為 null、沒有 `ReturnValue` property，或其值為 null／`DBNull` 時，結果是 indeterminate，不得僅因此宣告成功或失敗。流程必須繼續使用既有 postcondition：route 變更先以 direct `ReadRoute()` 驗證，再以 fresh inventory 驗證；啟用則以 fresh inventory 對精確 Activation ID 驗證 `Licensed`。
+- provider 靜默接受呼叫卻沒有實際改變狀態時，direct 或 fresh reread 必須 fail closed。不得把沒有 exception、缺少 output 或 `ReturnValue=0` 當作 silent no-op 的成功證明。
+- rollback 也適用相同規則：restore method 的結果不能取代重讀，必須再次 direct 讀取並與先前保存的 route 完全比對，無法證明回復完成就回報 rollback 未驗證。
 
 ### 9.2 Office
 
-Office 只透過唯一受信任的 `Office16\OSPP.VBS`，以 Windows `cscript.exe` 執行下列四種固定 switch：
+Office 只透過唯一受信任的 `Office16\OSPP.VBS`，以位元數相符的固定 Windows Script Host 執行下列四種固定 switch。x64 Office 使用 Windows 目錄下的 `System32\cscript.exe`；x86 Office 在 x64 Windows 上使用 `SysWOW64\cscript.exe`。選擇只根據受信任 script 位於 Program Files 或 Program Files (x86)，不得搜尋 `PATH` 或接受呼叫端提供的 executable：
 
 - `/sethst:<validated-host>`
 - `/setprt:<validated-port>`
 - `/remhst`
 - `/act`
 
-禁止加入 `/inpkey`、`/unpkey`、`/rearm`、授權檔操作或任意 switch pass-through。每次 script 最長 60 秒；完整 stdout／stderr 不保留，僅擷取非零的 `0xXXXXXXXX` 安全錯誤碼。即使 exit code 為 0，只要出現非零安全 HRESULT 也視為失敗；最終仍須重讀 route 與全部 Office Volume KMS records。
+禁止加入 `/inpkey`、`/unpkey`、`/rearm`、授權檔操作或任意 switch pass-through。每次 script 最長 60 秒；完整 stdout／stderr 不保留，僅擷取非零的 `0xXXXXXXXX` 安全錯誤碼。即使 exit code 為 0，只要出現非零安全 HRESULT 也視為失敗。
 
-Office rollback 會保留原本的 explicit route、DNS discovery，或 DNS discovery 搭配 custom port。explicit host 未明示 port 時，還原語意上的預設 port 1688。
+Office route 與操作驗證具有以下額外契約：
+
+- 權威 route 重讀只查 modern `SoftwareLicensingProduct`。WMI query 固定 Office `ApplicationID`，以初始合格 snapshot 中解析並 canonicalize 的 exact Activation ID 建立 allowlist predicates，並只投影 `ID`、`KeyManagementServiceMachine`、`KeyManagementServicePort`、`DiscoveredKeyManagementServiceMachineName` 與 `DiscoveredKeyManagementServiceMachinePort`。不得加入 partial／full product key 欄位或改用 `SELECT *`。
+- 每次重讀都建立 fresh inventory，重新驗證 Office eligibility，並要求目前 canonical Volume KMS Client ID 集合與初始集合完全相等。缺少、多出、重複、無效或改變通道的產品都使驗證 fail closed。
+- 每個 exact ID 必須由 modern provider 恰好回傳一次；所有回傳列必須形成相同的設定 route、DNS-discovered route 或 DNS discovery。登錄備援永遠是 non-authoritative，不能通過 route／rollback 驗證，也不得顯示於 UI。
+- route 可能因 provider 同步而短暫延遲，因此設定後、restore 後與 rollback 後的 route 驗證最多讀取 3 次，失敗嘗試之間固定等待 150 ms。retry 只重讀狀態；不得重新送出 `/sethst`、`/setprt` 或 `/remhst` mutation。
+- route 驗證成功後才執行 `/act`；啟用後以 fresh inventory 再次確認 exact ID 集合、eligibility 與所有目標 record 的 `Licensed` 狀態。script 成功啟動或 exit code 0 都不能單獨證明成功。
+
+Office rollback 會保留原本的 explicit route、DNS discovery，或 DNS discovery 搭配 custom port。explicit host 未明示 port 時，還原語意上的預設 port 1688。回復 mutation 完成後必須透過相同的 modern `SoftwareLicensingProduct` provider、同一組 exact canonical ID 與相同的 3 次／150 ms 重讀政策驗證；登錄備援不能證明 rollback 成功。
 
 ## 10. Endpoint 與受信任路徑安全
 
@@ -282,7 +299,9 @@ FQDN 尾端的單一句點會被正規化移除。URL、空白、路徑分隔符
 - refresh 建立 CTS，在背景執行 inventory；表單關閉時取消並 dispose。
 - 每個 `await` 後，更新控制項前都檢查 `IsDisposed`／`Disposing`。
 - refresh 期間停用動作；operation 期間也停用 refresh，避免資格與顯示狀態交錯。
-- checkbox 的 `Enabled` 完全取決於最新 snapshot eligibility；新 snapshot 會重設勾選狀態。
+- checkbox 的 `Enabled` 完全取決於最新 snapshot eligibility。Eligibility 只代表技術上可操作，不代表組織已授權；因此第一個成功 snapshot 只啟用合格目標，不會自動勾選。
+- 後續 refresh 前，UI 只擷取使用者明確選取的目標。`TargetSelectionPolicy` 僅在目標仍合格且識別未改變時保留選取：Windows 必須是相同 canonical product ID，Office 必須是相同的排序 canonical product-ID 集合。新成為合格、不合格、ID 重複、ID 格式錯誤或識別已改變的目標一律取消選取；policy 不得加入使用者沒有選取的目標。
+- 設定區持續顯示英文提示，要求使用者只選擇組織明確授權的目標。
 - UAC child 結束後，不論成功或失敗都重新 refresh，以實際狀態取代舊 snapshot。
 - 非預期 inventory 例外只顯示固定安全訊息，不把 exception detail 顯示給使用者。
 
@@ -294,8 +313,8 @@ FQDN 尾端的單一句點會被正規化移除。URL、空白、路徑分隔符
 
 - `Program.cs` 註冊三組測試並以 exit code 0／1 回報。
 - `TestSuite.cs` 提供順序執行與 `AssertEx`。
-- `CoreTests.cs` 測 endpoint、mapping、eligibility、provider merge、M365 parser、redaction、trusted path／ACL、registry view、WMI deadline 與 process timeout。
-- `ActionTests.cs` 測提權 parser、UAC 取消、每目標隔離、Windows／Office success、verification failure 與 rollback。
+- `CoreTests.cs` 測 endpoint、mapping、eligibility、安全 target-selection 保留與 identity 變更、provider merge、M365 parser、redaction、trusted path／ACL、Office exact-ID route query／authority、非權威登錄 route 隱藏、registry view、WMI deadline 與 process timeout。
+- `ActionTests.cs` 測提權 parser、UAC 取消、每目標隔離、Windows／Office success、Windows 非零 `ReturnValue` 拒絕、缺少 method output 的 indeterminate 語意、silent no-op postcondition failure 與 rollback 重讀，以及 Office fresh exact ID／eligibility、3 次／150 ms route retry 且不重送 mutation、相同 provider rollback、x86／x64 `cscript.exe` 選擇。
 - `RepositoryTests.cs` 靜態檢查 WMI projection、產品金鑰禁令、OSPP switch allowlist、英文表面文字、固定 Action SHA、workflow 邊界、套件與安全清理政策。
 - `TestData.cs` 只建立明顯的 synthetic GUID、產品、route 與 snapshot。
 
@@ -411,7 +430,7 @@ FQDN 尾端的單一句點會被正規化移除。URL、空白、路徑分隔符
 
 ### 支援新的 Office 安裝位置或版本
 
-只接受 Microsoft 官方文件證實的固定路徑。同步更新 candidate allowlist、elevated exact-path policy、registry view 選擇、reparse／ACL 測試、ambiguity 情境、相容性表及兩種語言文件。不可接受 registry 或使用者輸入的任意 script path。
+只接受 Microsoft 官方文件證實的固定路徑。同步更新 candidate allowlist、elevated exact-path policy、依安裝根目錄決定的 `System32`／`SysWOW64` script host、非權威 fallback registry view、reparse／ACL 測試、ambiguity 情境、相容性表及兩種語言文件。不可接受 registry 或使用者輸入的任意 script path。
 
 ### 新增或修改提權動作
 
@@ -438,7 +457,7 @@ UI 字串、程式碼、錯誤與 GitHub 範本使用英文；同步更新 `READ
 - **編譯或 lock restore 失敗**：確認 `dotnet --version` 與 `global.json`，檢查兩份 lock file 是否與 exact PackageReference 一致；不要用 unlocked restore 掩蓋 CI 問題。
 - **測試失敗**：直接執行 `tests\KmsClientManager.Tests\bin\x64\Release\net462\KmsClientManager.Tests.exe`，第一個 FAIL 通常是最接近根因的安全契約。
 - **inventory timeout**：從 `InventoryError.Code` 判斷 Windows、Office 或 vnext subsystem。先確認取消／deadline 行為，不要把 timeout 移除或改成無限等待。
-- **Office 顯示 ambiguous**：檢查是否同時存在多個受信任 script、provider 衝突或 registry views 不一致。ACL 與路徑資訊可能敏感，僅在授權環境本機檢查，勿貼到公開 issue。
+- **Office 顯示 ambiguous 或 route 無法可靠讀取**：檢查是否同時存在多個受信任 script、provider 衝突，或 modern `SoftwareLicensingProduct` 是否遺漏 exact 合格 ID、回傳重複 ID 或對各 ID 回報不同 route。登錄值只是隱藏的非權威備援，不能用來覆蓋此結果。ACL、路徑與 host 資訊可能敏感，僅在授權環境本機檢查，勿貼到公開 issue。
 - **M365 無資料**：區分 script 不存在與 `VNEXT_*` 錯誤。不要保存原始診斷輸出；用 synthetic fixture 重現 parser 問題。
 - **UAC 取消或啟動失敗**：確認 1223 cancellation 與其他 start failure 沒有混用，且一般程序沒有重試第二次 UAC。
 - **操作回報失敗**：以安全 code 判斷 apply、route reread、activation reread 或 rollback。不要把 exit code 0 當作已啟用。
@@ -453,6 +472,7 @@ UI 字串、程式碼、錯誤與 GitHub 範本使用英文；同步更新 `READ
 - [ ] 變更符合合法 KMS client 管理範圍，沒有產品金鑰、公用主機、任意命令或通用提權。
 - [ ] 工作樹只含預期原始碼與文件；沒有 EXE、ZIP、`dist`、`bin`、`obj`、日誌、IDE 狀態或敏感資料。
 - [ ] UI、source、tests 與 GitHub 文件為英文；兩份 README 及兩份維護手冊內容同步。
+- [ ] 任何相關 UI 變更後，都要在無敏感資料的環境重新擷取 README 程式畫面。圖片不得包含內部主機、帳號、tenant、產品金鑰或組織資料，且必須呈現安全初始狀態：合格目標未勾選、動作按鈕停用。
 - [ ] 在乾淨 x64 Windows 執行目標版本的 `build.ps1`，locked restore、audit、測試、英文與容量檢查全部通過。
 - [ ] `dist` 只有一個 x64 EXE，file version 為 `MAJOR.MINOR.PATCH.0` 且不超過 2 MiB。
 - [ ] 在授權測試機做唯讀啟動／refresh smoke test，確認不顯示 UAC、不凍結 UI、不建立永久檔案。
@@ -474,14 +494,14 @@ UI 字串、程式碼、錯誤與 GitHub 範本使用英文；同步更新 `READ
 1. 一般 inventory 不需 UAC；只有使用者明確選擇的變更／啟用才提權一次。
 2. 只有已存在且可明確辨識的 Volume KMS Client 可寫；Retail、OEM、MAK、Subscription、mixed、unknown 或 unreliable 永遠唯讀。
 3. 不查詢、顯示、輸入、保存或傳遞完整／部分產品金鑰。
-4. WMI 只查必要欄位，有列數與時間上限；未知或逾時不是成功，也不是產品不存在的證明。
+4. WMI 只查必要欄位，有列數與時間上限；Office route 另固定到 modern provider 與精確 canonical 合格 ID 集合。未知、遺漏、重複或逾時不是成功，也不是產品不存在的證明。
 5. Microsoft 365 永遠唯讀，模型只保留 product／type／state，原始診斷不落地，也不在提權程序執行。
 6. Host／port 在一般程序及提權程序都重新驗證；不接受 shell、URL、路徑、Unicode 或 IPv6 literal。
 7. 提權 CLI 是固定 allowlist grammar，不接受任意命令、腳本路徑、遠端目標、認證或金鑰。
-8. 官方 Office／PowerShell 工具必須來自固定路徑，通過 containment、reparse、owner 與 ACL 檢查；提權後再次驗證。
-9. Windows 只呼叫固定 Software Licensing WMI methods；Office 只呼叫 `/sethst`、`/setprt`、`/remhst`、`/act`。
-10. 成功必須以重新讀取 route 與 licensing state 證明；程序啟動或 exit code 0 不足以證明成功。
-11. Route 變更採每目標 transaction；失敗只 rollback 該目標，不撤銷另一目標已驗證的成功。
+8. 官方 Office／PowerShell 工具必須來自固定路徑，通過 containment、reparse、owner 與 ACL 檢查；提權後再次驗證。Office script host 依受信任安裝根目錄固定選用 x64 `System32` 或 x86 `SysWOW64`，不得搜尋 `PATH`。
+9. Windows 只呼叫固定 Software Licensing WMI methods；存在且非零的 `ReturnValue` 是失敗，缺少 output／`ReturnValue` 是 indeterminate，兩者都不能繞過 postcondition。Office 只呼叫 `/sethst`、`/setprt`、`/remhst`、`/act`。
+10. 成功必須以重新讀取 route 與 licensing state 證明；Windows silent no-op 必須 fail closed，Office 必須使用 modern provider、fresh exact ID 集合與 eligibility。非權威登錄值、程序啟動、缺少 method output 或 exit code 0 均不足以證明成功。
+11. Route 變更採每目標 transaction；Windows 與 Office rollback 都必須重讀驗證，Office route retry 只重讀、不重送 mutation，且 rollback 由相同 provider 驗證。失敗只 rollback 該目標，不撤銷另一目標已驗證的成功。
 12. 不建立設定、持久日誌、遙測、背景服務、排程工作、自動更新或秘密儲存。
 13. 自動測試只使用 fake／sanitized fixture，絕不碰真實 KMS 設定。
 14. 發行物只有一個小型 x64 EXE；二進位只透過 GitHub Releases 發布且不 commit。

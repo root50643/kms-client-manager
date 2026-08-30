@@ -30,6 +30,11 @@ namespace KmsClientManager.Tests
             suite.Add("Missing or invalid add-on metadata fails closed", RejectsUnknownAddOnMetadata);
             suite.Add("Office eligibility accepts multiple KMS volume products", EvaluatesOfficeVolumeProducts);
             suite.Add("Office eligibility rejects mixed and ambiguous installations", RejectsOfficeAmbiguity);
+            suite.Add("Initial target selection remains empty when products are eligible", KeepsInitialTargetSelectionEmpty);
+            suite.Add("Refresh retains only explicitly selected targets with the same identity", RetainsExplicitTargetSelection);
+            suite.Add("Refresh clears target selection when product identity changes", ClearsChangedTargetIdentity);
+            suite.Add("Refresh clears an explicitly selected target that becomes ineligible", ClearsIneligibleTargetSelection);
+            suite.Add("Refresh rejects malformed target identities", RejectsMalformedTargetIdentity);
             suite.Add("Modern and legacy Office providers are deduplicated", DeduplicatesOfficeProviders);
             suite.Add("Conflicting Office provider records fail closed", DetectsOfficeProviderConflicts);
             suite.Add("No Office and Microsoft 365-only scenarios remain read-only", KeepsSubscriptionScenariosReadOnly);
@@ -43,6 +48,13 @@ namespace KmsClientManager.Tests
             suite.Add("Trusted path resolver rejects low-privilege write ACLs", RejectsLowPrivilegeWriteRules);
             suite.Add("Trusted path resolver rejects custom caller-group write ACLs", RejectsCustomCallerGroupWriteRules);
             suite.Add("Office route view follows the trusted 32-bit or 64-bit installation root", SelectsOfficeRegistryView);
+            suite.Add("Office route query is pinned to exact eligible product IDs", PinsOfficeRouteQueryToEligibleIds);
+            suite.Add("Office provider route accepts an authoritative WMI result without registry data", ResolvesOfficeProviderRouteWithoutRegistry);
+            suite.Add("Office provider route fails closed when exact products disagree", RejectsDisagreeingOfficeProviderRoutes);
+            suite.Add("Office provider route tolerates different DNS discoveries", ToleratesDifferentOfficeDnsDiscoveries);
+            suite.Add("Office provider route preserves DNS discovery and custom configured ports", PreservesOfficeDnsAndCustomPortRoutes);
+            suite.Add("Office UI hides an unverified registry route", HidesUnverifiedOfficeRegistryRoute);
+            suite.Add("Office UI marks routes not applicable without a KMS client", MarksOfficeRouteNotApplicable);
             suite.Add("WMI deadline waiter completes, times out, and cancels", EnforcesWmiDeadline);
             suite.Add("External process runner enforces its timeout", EnforcesProcessTimeout);
         }
@@ -227,6 +239,206 @@ namespace KmsClientManager.Tests
             AssertEx.Equal("OFFICE_OSPP_NOT_FOUND", LicenseEligibilityEvaluator.EvaluateOffice(products, true, false, 0, false).ReasonCode);
             AssertEx.Equal("OFFICE_OSPP_AMBIGUOUS", LicenseEligibilityEvaluator.EvaluateOffice(products, true, false, 2, false).ReasonCode);
             AssertEx.Equal("OFFICE_ROUTE_AMBIGUOUS", LicenseEligibilityEvaluator.EvaluateOffice(products, true, false, 1, true).ReasonCode);
+        }
+
+        private static void KeepsInitialTargetSelectionEmpty()
+        {
+            InventorySnapshot current = TargetSelectionSnapshot(
+                TestData.WindowsId,
+                TestData.OfficeId,
+                TestData.OfficeIdTwo);
+
+            AssertEx.Equal(
+                ProductTarget.None,
+                TargetSelectionPolicy.Retain(ProductTarget.None, null, current));
+            AssertEx.Equal(
+                ProductTarget.None,
+                TargetSelectionPolicy.Retain(ProductTarget.None, current, current));
+        }
+
+        private static void RetainsExplicitTargetSelection()
+        {
+            InventorySnapshot previous = TargetSelectionSnapshot(
+                TestData.WindowsId,
+                TestData.OfficeId,
+                TestData.OfficeIdTwo);
+            InventorySnapshot sameProductsInDifferentOrder = TargetSelectionSnapshot(
+                new Guid(TestData.WindowsId).ToString("B").ToUpperInvariant(),
+                new Guid(TestData.OfficeIdTwo).ToString("B").ToUpperInvariant(),
+                new Guid(TestData.OfficeId).ToString("D").ToUpperInvariant());
+
+            AssertEx.Equal(
+                ProductTarget.Windows | ProductTarget.Office,
+                TargetSelectionPolicy.Retain(
+                    ProductTarget.Windows | ProductTarget.Office,
+                    previous,
+                    sameProductsInDifferentOrder));
+            AssertEx.Equal(
+                ProductTarget.Office,
+                TargetSelectionPolicy.Retain(
+                    ProductTarget.Office,
+                    previous,
+                    sameProductsInDifferentOrder));
+
+            InventorySnapshot officeBecameEligible = TargetSelectionSnapshot(
+                TestData.WindowsId,
+                TestData.OfficeId);
+            InventorySnapshot windowsOnly = TargetSelectionSnapshot(TestData.WindowsId);
+            AssertEx.Equal(
+                ProductTarget.Windows,
+                TargetSelectionPolicy.Retain(
+                    ProductTarget.Windows | ProductTarget.Office,
+                    windowsOnly,
+                    officeBecameEligible));
+        }
+
+        private static void ClearsChangedTargetIdentity()
+        {
+            const string changedWindowsId = "44444444-4444-4444-4444-444444444444";
+            const string changedOfficeId = "55555555-5555-5555-5555-555555555555";
+            InventorySnapshot previous = TargetSelectionSnapshot(
+                TestData.WindowsId,
+                TestData.OfficeId,
+                TestData.OfficeIdTwo);
+
+            InventorySnapshot changedWindows = TargetSelectionSnapshot(
+                changedWindowsId,
+                TestData.OfficeId,
+                TestData.OfficeIdTwo);
+            AssertEx.Equal(
+                ProductTarget.Office,
+                TargetSelectionPolicy.Retain(
+                    ProductTarget.Windows | ProductTarget.Office,
+                    previous,
+                    changedWindows));
+
+            InventorySnapshot changedOfficeSet = TargetSelectionSnapshot(
+                TestData.WindowsId,
+                TestData.OfficeId,
+                changedOfficeId);
+            AssertEx.Equal(
+                ProductTarget.Windows,
+                TargetSelectionPolicy.Retain(
+                    ProductTarget.Windows | ProductTarget.Office,
+                    previous,
+                    changedOfficeSet));
+
+            InventorySnapshot duplicateOfficeId = TargetSelectionSnapshot(
+                TestData.WindowsId,
+                TestData.OfficeId,
+                TestData.OfficeId);
+            AssertEx.Equal(
+                ProductTarget.Windows,
+                TargetSelectionPolicy.Retain(
+                    ProductTarget.Windows | ProductTarget.Office,
+                    previous,
+                    duplicateOfficeId));
+        }
+
+        private static void ClearsIneligibleTargetSelection()
+        {
+            InventorySnapshot previous = TargetSelectionSnapshot(
+                TestData.WindowsId,
+                TestData.OfficeId,
+                TestData.OfficeIdTwo);
+            InventorySnapshot windowsBecameIneligible = TargetSelectionSnapshot(
+                null,
+                TestData.OfficeId,
+                TestData.OfficeIdTwo);
+            InventorySnapshot officeBecameIneligible = TargetSelectionSnapshot(TestData.WindowsId);
+
+            AssertEx.Equal(
+                ProductTarget.Office,
+                TargetSelectionPolicy.Retain(
+                    ProductTarget.Windows | ProductTarget.Office,
+                    previous,
+                    windowsBecameIneligible));
+            AssertEx.Equal(
+                ProductTarget.Windows,
+                TargetSelectionPolicy.Retain(
+                    ProductTarget.Windows | ProductTarget.Office,
+                    previous,
+                    officeBecameIneligible));
+        }
+
+        private static void RejectsMalformedTargetIdentity()
+        {
+            InventorySnapshot previous = TargetSelectionSnapshot(
+                TestData.WindowsId,
+                TestData.OfficeId,
+                TestData.OfficeIdTwo);
+            IList<ProductLicenseRecord> validWindows = new List<ProductLicenseRecord>
+            {
+                TestData.Product(TestData.WindowsId, LicenseChannel.VolumeKmsClient)
+            };
+            IList<ProductLicenseRecord> validOffice = new List<ProductLicenseRecord>
+            {
+                TestData.Product(
+                    TestData.OfficeId,
+                    LicenseChannel.VolumeKmsClient,
+                    source: LicenseSource.OfficeSoftwareProtection),
+                TestData.Product(
+                    TestData.OfficeIdTwo,
+                    LicenseChannel.VolumeKmsClient,
+                    source: LicenseSource.OfficeSoftwareProtection)
+            };
+            InventorySnapshot malformedWindowsIdentity = TestData.Snapshot(
+                windowsProducts: validWindows,
+                officeProducts: validOffice,
+                windowsEligibility: EligibilityInfo.Eligible(
+                    "not-a-guid",
+                    "Fixture eligibility with a malformed Windows identity."));
+            InventorySnapshot malformedOfficeIdentity = TestData.Snapshot(
+                windowsProducts: validWindows,
+                officeProducts: new List<ProductLicenseRecord>
+                {
+                    TestData.Product(
+                        "not-a-guid",
+                        LicenseChannel.VolumeKmsClient,
+                        source: LicenseSource.OfficeSoftwareProtection),
+                    TestData.Product(
+                        TestData.OfficeIdTwo,
+                        LicenseChannel.VolumeKmsClient,
+                        source: LicenseSource.OfficeSoftwareProtection)
+                },
+                officeEligibility: EligibilityInfo.Eligible(
+                    string.Empty,
+                    "Fixture eligibility with a malformed Office identity."));
+
+            AssertEx.Equal(
+                ProductTarget.Office,
+                TargetSelectionPolicy.Retain(
+                    ProductTarget.Windows | ProductTarget.Office,
+                    previous,
+                    malformedWindowsIdentity));
+            AssertEx.Equal(
+                ProductTarget.Windows,
+                TargetSelectionPolicy.Retain(
+                    ProductTarget.Windows | ProductTarget.Office,
+                    previous,
+                    malformedOfficeIdentity));
+        }
+
+        private static InventorySnapshot TargetSelectionSnapshot(
+            string windowsProductId,
+            params string[] officeProductIds)
+        {
+            IList<ProductLicenseRecord> windows = new List<ProductLicenseRecord>();
+            if (!string.IsNullOrWhiteSpace(windowsProductId))
+            {
+                windows.Add(TestData.Product(windowsProductId, LicenseChannel.VolumeKmsClient));
+            }
+
+            IList<ProductLicenseRecord> office = new List<ProductLicenseRecord>();
+            foreach (string productId in officeProductIds)
+            {
+                office.Add(TestData.Product(
+                    productId,
+                    LicenseChannel.VolumeKmsClient,
+                    source: LicenseSource.OfficeSoftwareProtection));
+            }
+
+            return TestData.Snapshot(windowsProducts: windows, officeProducts: office);
         }
 
         private static void DeduplicatesOfficeProviders()
@@ -519,6 +731,171 @@ namespace KmsClientManager.Tests
             AssertEx.Equal(
                 (RegistryView?)null,
                 OfficeRegistryViewSelector.Select(programFiles, programFiles, programFilesX86, true));
+        }
+
+        private static void PinsOfficeRouteQueryToEligibleIds()
+        {
+            const string retailId = "44444444-4444-4444-4444-444444444444";
+            IList<ProductLicenseRecord> products = new List<ProductLicenseRecord>
+            {
+                TestData.Product(TestData.OfficeId, LicenseChannel.VolumeKmsClient, source: LicenseSource.OfficeSoftwareProtection),
+                TestData.Product(TestData.OfficeIdTwo, LicenseChannel.VolumeKmsClient, source: LicenseSource.OfficeSoftwareProtection),
+                TestData.Product(retailId, LicenseChannel.Retail, source: LicenseSource.OfficeSoftwareProtection)
+            };
+
+            string query;
+            IList<string> productIds;
+            AssertEx.True(LicenseInventoryReader.TryBuildOfficeRouteQuery(products, out query, out productIds));
+            AssertEx.Equal(2, productIds.Count);
+            AssertEx.Contains("FROM SoftwareLicensingProduct", query);
+            AssertEx.Contains("ApplicationID='" + LicenseInventoryReader.OfficeApplicationId + "'", query);
+            AssertEx.Contains(TestData.OfficeId, query);
+            AssertEx.Contains(TestData.OfficeIdTwo, query);
+            AssertEx.DoesNotContain(retailId, query);
+            AssertEx.DoesNotContain("SELECT *", query);
+        }
+
+        private static void ResolvesOfficeProviderRouteWithoutRegistry()
+        {
+            IList<ProductLicenseRecord> products = new List<ProductLicenseRecord>
+            {
+                TestData.Product(TestData.OfficeId, LicenseChannel.VolumeKmsClient, source: LicenseSource.OfficeSoftwareProtection),
+                TestData.Product(TestData.OfficeIdTwo, LicenseChannel.VolumeKmsClient, source: LicenseSource.OfficeSoftwareProtection)
+            };
+            IList<WmiQueryRow> rows = new List<WmiQueryRow>
+            {
+                OfficeRouteRow(TestData.OfficeId, "kms.example.test", 1700, string.Empty, null),
+                OfficeRouteRow(TestData.OfficeIdTwo, "KMS.EXAMPLE.TEST", 1700, string.Empty, null)
+            };
+
+            KmsRoute route;
+            AssertEx.True(LicenseInventoryReader.TryResolveOfficeProductRoutesForTest(products, rows, out route));
+            AssertEx.False(route.IsAmbiguous);
+            AssertEx.Equal(KmsRouteSource.Configured, route.Source);
+            AssertEx.Equal("kms.example.test", route.Host);
+            AssertEx.Equal((int?)1700, route.Port);
+        }
+
+        private static void RejectsDisagreeingOfficeProviderRoutes()
+        {
+            IList<ProductLicenseRecord> products = new List<ProductLicenseRecord>
+            {
+                TestData.Product(TestData.OfficeId, LicenseChannel.VolumeKmsClient, source: LicenseSource.OfficeSoftwareProtection),
+                TestData.Product(TestData.OfficeIdTwo, LicenseChannel.VolumeKmsClient, source: LicenseSource.OfficeSoftwareProtection)
+            };
+            IList<WmiQueryRow> rows = new List<WmiQueryRow>
+            {
+                OfficeRouteRow(TestData.OfficeId, "one.example.test", 1688, string.Empty, null),
+                OfficeRouteRow(TestData.OfficeIdTwo, "two.example.test", 1688, string.Empty, null)
+            };
+
+            KmsRoute route;
+            AssertEx.True(LicenseInventoryReader.TryResolveOfficeProductRoutesForTest(products, rows, out route));
+            AssertEx.True(route.IsAmbiguous);
+
+            rows.RemoveAt(1);
+            AssertEx.False(LicenseInventoryReader.TryResolveOfficeProductRoutesForTest(products, rows, out route));
+        }
+
+        private static void ToleratesDifferentOfficeDnsDiscoveries()
+        {
+            IList<ProductLicenseRecord> products = new List<ProductLicenseRecord>
+            {
+                TestData.Product(TestData.OfficeId, LicenseChannel.VolumeKmsClient, source: LicenseSource.OfficeSoftwareProtection),
+                TestData.Product(TestData.OfficeIdTwo, LicenseChannel.VolumeKmsClient, source: LicenseSource.OfficeSoftwareProtection)
+            };
+            IList<WmiQueryRow> rows = new List<WmiQueryRow>
+            {
+                OfficeRouteRow(TestData.OfficeId, string.Empty, 1688, "one.example.test", 1688),
+                OfficeRouteRow(TestData.OfficeIdTwo, string.Empty, 1688, "two.example.test", 1688)
+            };
+
+            KmsRoute route;
+            AssertEx.True(LicenseInventoryReader.TryResolveOfficeProductRoutesForTest(products, rows, out route));
+            AssertEx.False(route.IsAmbiguous);
+            AssertEx.Equal(KmsRouteSource.None, route.Source);
+            AssertEx.Equal(string.Empty, route.Host);
+        }
+
+        private static void PreservesOfficeDnsAndCustomPortRoutes()
+        {
+            IList<ProductLicenseRecord> products = new List<ProductLicenseRecord>
+            {
+                TestData.Product(TestData.OfficeId, LicenseChannel.VolumeKmsClient, source: LicenseSource.OfficeSoftwareProtection)
+            };
+            KmsRoute route;
+            AssertEx.True(LicenseInventoryReader.TryResolveOfficeProductRoutesForTest(
+                products,
+                new List<WmiQueryRow>
+                {
+                    OfficeRouteRow(TestData.OfficeId, string.Empty, 1688, "dns.example.test", 1688)
+                },
+                out route));
+            AssertEx.Equal(KmsRouteSource.DnsDiscovered, route.Source);
+            AssertEx.Equal("dns.example.test", route.Host);
+
+            AssertEx.True(LicenseInventoryReader.TryResolveOfficeProductRoutesForTest(
+                products,
+                new List<WmiQueryRow>
+                {
+                    OfficeRouteRow(TestData.OfficeId, string.Empty, 1700, "dns.example.test", 1688)
+                },
+                out route));
+            AssertEx.Equal(KmsRouteSource.None, route.Source);
+            AssertEx.Equal(string.Empty, route.Host);
+            AssertEx.Equal((int?)1700, route.Port);
+        }
+
+        private static void HidesUnverifiedOfficeRegistryRoute()
+        {
+            InventorySnapshot snapshot = TestData.Snapshot(
+                officeProducts: new List<ProductLicenseRecord>
+                {
+                    TestData.Product(
+                        TestData.OfficeId,
+                        LicenseChannel.VolumeKmsClient,
+                        source: LicenseSource.OfficeSoftwareProtection)
+                },
+                officeRoute: new KmsRoute("internal.example.test", 1688, KmsRouteSource.Registry, false),
+                officeRouteIsAuthoritative: false);
+
+            string visible = InventoryPresentation.FormatOfficeRoute(snapshot);
+            AssertEx.Equal("Unable to read reliably", visible);
+            AssertEx.DoesNotContain("internal.example.test", visible);
+        }
+
+        private static void MarksOfficeRouteNotApplicable()
+        {
+            InventorySnapshot noOffice = TestData.Snapshot(officeRouteIsAuthoritative: false);
+            InventorySnapshot retailOnly = TestData.Snapshot(
+                officeProducts: new List<ProductLicenseRecord>
+                {
+                    TestData.Product(
+                        TestData.OfficeId,
+                        LicenseChannel.Retail,
+                        source: LicenseSource.OfficeSoftwareProtection)
+                },
+                officeRouteIsAuthoritative: false);
+
+            AssertEx.Equal("Not applicable", InventoryPresentation.FormatOfficeRoute(noOffice));
+            AssertEx.Equal("Not applicable", InventoryPresentation.FormatOfficeRoute(retailOnly));
+        }
+
+        private static WmiQueryRow OfficeRouteRow(
+            string id,
+            string configuredHost,
+            int? configuredPort,
+            string discoveredHost,
+            int? discoveredPort)
+        {
+            return new WmiQueryRow(new Dictionary<string, object>
+            {
+                { "ID", id },
+                { "KeyManagementServiceMachine", configuredHost },
+                { "KeyManagementServicePort", configuredPort },
+                { "DiscoveredKeyManagementServiceMachineName", discoveredHost },
+                { "DiscoveredKeyManagementServiceMachinePort", discoveredPort }
+            });
         }
 
         private static void EnforcesWmiDeadline()

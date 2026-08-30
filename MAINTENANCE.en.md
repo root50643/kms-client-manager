@@ -9,7 +9,7 @@ This guide is for maintainers, reviewers, and release managers. It documents the
 KMS Client Manager is a local, lightweight, x64 WinForms client tool. It is limited to:
 
 - Reading licensing status for Windows, Office, Project, Visio, and Microsoft 365 Apps.
-- Showing the Windows and Office KMS route that is explicitly configured, obtained from the registry, or discovered through DNS.
+- Showing the explicitly configured or DNS-discovered Windows KMS route and the Office KMS route verified for the exact eligible product set by modern `SoftwareLicensingProduct`. Office registry values are an internal, non-authoritative fallback only; they cannot enable operations and are hidden from the UI.
 - Performing limited route and activation operations only for Windows or Office installations that are already legitimate Volume KMS Clients and can be classified unambiguously.
 
 The following capabilities are outside this project and must not be added during maintenance:
@@ -80,7 +80,7 @@ MainForm ── ElevationLauncher
       └─ PrivilegedActionRunner
           ├─ WindowsLicensingActions ── WMI methods
           └─ OfficeLicensingActions ── fixed OSPP.VBS switches
-              └─ re-read, verify, and target-local rollback
+              └─ exact-ID WMI re-read, bounded retry, and target-local rollback
 ```
 
 The normal process never performs licensing changes directly. The elevated process does not trust eligibility established by the normal process; it re-reads inventory and revalidates inputs and tool paths.
@@ -90,22 +90,22 @@ The normal process never performs licensing changes directly. The elevated proce
 | File | Primary responsibility |
 | --- | --- |
 | `Program.cs` | Reject public command lines; recognize the strict internal `--elevated` mode; check administrator identity; show per-target results. |
-| `MainForm.cs` | Build the English UI, manage refresh/operation states, display snapshots, permit only eligible targets, request UAC once, and refresh afterward. |
+| `MainForm.cs` | Build the English UI, manage refresh/operation states, display snapshots, keep targets unselected until explicitly authorized by the user, permit only eligible targets, request UAC once, and refresh afterward. |
 | `Core/Models.cs` | Define immutable-style inventory, route, eligibility, error, and product models. |
-| `Core/LicenseInventoryReader.cs` | Coordinate read-only Windows, Office, and Microsoft 365 queries, aggregate errors, and produce a snapshot. |
+| `Core/LicenseInventoryReader.cs` | Coordinate read-only Windows, Office, and Microsoft 365 queries; authoritatively re-read routes for an exact canonical ID set through the modern Office provider; aggregate errors; and produce a snapshot. |
 | `Core/BoundedWmiQuery.cs` | Collect explicit fields asynchronously through an observer, limit rows, and enforce a hard caller deadline and cancellation. |
 | `Core/BoundedProcessRunner.cs` | Run a fixed external process with timeout, output-size, and output-completeness limits. |
 | `Core/LicenseParsers.cs` | Map numeric status and channel values; parse Microsoft 365 output fail-closed and detect sensitive data. |
 | `Core/OfficeProviderMerger.cs` | Deduplicate modern and legacy Office providers by product GUID and mark inconsistent records unreliable. |
 | `Core/LicenseEligibilityEvaluator.cs` | Decide whether Windows or Office can be operated on; all mixed, unknown, or unreliable states remain read-only. |
 | `Core/TrustedPathResolver.cs` | Restrict official tool locations and validate containment, reparse points, owner, and ACL. |
-| `Core/OfficeRegistryViewSelector.cs` | Choose the 32-bit or 64-bit registry view from the Program Files root containing the one trusted Office script. |
+| `Core/OfficeRegistryViewSelector.cs` | Determine Office bitness from the Program Files root containing the one trusted Office script, for selecting the fixed `cscript.exe` and the non-authoritative fallback registry view. |
 | `Core/EndpointValidator.cs` | Validate and normalize ASCII DNS, single-label names, FQDNs, IPv4, and ports. |
 | `Actions/ElevatedCommandLine.cs` | Define the sole allowed elevation grammar, fixed option order, and canonical serialization. |
 | `Actions/AdministratorContext.cs` | Inspect the token, start the same EXE through `runas`, and recognize UAC cancellation. |
 | `Actions/PrivilegedActionRunner.cs` | Revalidate the request, eligibility, and tools after elevation and coordinate Windows and Office independently. |
-| `Actions/WindowsLicensingActions.cs` | Perform the Windows KMS-route transaction, activate one Activation ID, re-read and verify, and roll back. |
-| `Actions/OfficeLicensingActions.cs` | Perform fixed OSPP operations, route transactions, safe result handling, re-read and verify, and roll back. |
+| `Actions/WindowsLicensingActions.cs` | Perform the Windows KMS-route transaction, interpret WMI method-result semantics, activate one Activation ID, verify direct/fresh postconditions, and roll back. |
+| `Actions/OfficeLicensingActions.cs` | Perform fixed OSPP operations, modern-provider exact-ID route transactions, safe result handling, bounded re-read verification, bitness-matched `cscript.exe` selection, and rollback. |
 | `Actions/ActionResult.cs` | Define safe result codes, per-target success state, and bitwise process exit codes. |
 
 ## 5. Main data models
@@ -122,7 +122,7 @@ The models are centralized in [`Core/Models.cs`](src/KmsClientManager/Core/Model
 | `KmsRoute` | Holds a host, optional port, source, and ambiguity flag. `DisplayText` presents only a validated route. |
 | `EligibilityInfo` | Holds `IsEligible`, a stable reason code, an English explanation, and the product ID required for an operation. |
 | `InventoryError` | Contains a fixed, safe-to-display error code and nonsensitive message. |
-| `InventorySnapshot` | Holds one read's UTC time, system details, product collections, routes, trusted Office script, eligibility, and errors. Collections are copied into read-only wrappers. |
+| `InventorySnapshot` | Holds one read's UTC time, system details, product collections, routes, whether the Office route came from the authoritative provider, the trusted Office script, eligibility, and errors. Collections are copied into read-only wrappers. A non-authoritative Office route must never become operable or visible. |
 | `ElevatedRequest` | Contains only a fixed action, targets, and the host/port permitted only for `set-activate`. |
 | `ActionResult` | Holds a per-target result and must never contain raw WMI, OSPP, or PowerShell output. |
 
@@ -138,11 +138,13 @@ When `MainForm` is shown or the user selects `Refresh`, the application proceeds
 4. Query Windows, modern Office, and legacy Office licensing providers with fixed `ApplicationID` values and explicit fields. The query excludes the product-SKU-not-installed state, but it must not use `LicenseStatus > 0`, because an installed legitimate KMS client that is not yet activated still needs to be recognized.
 5. `BoundedWmiQuery` accepts at most 256 rows, copies only allowed fields, and gives the caller an eight-second hard deadline. Cancellation or timeout fails closed. A missing legacy Office WMI class is an allowed scenario; other query failures do not prove that Office is absent.
 6. `OfficeProviderMerger` merges modern and legacy providers by canonical GUID. An unparseable ID or a channel, state, or add-on disagreement for the same ID marks the providers as conflicting.
-7. Find one trusted Office script, then select the Office registry view from its installation root. Only when that cannot be determined are available 32-bit and 64-bit routes compared. Divergent or malformed values produce an ambiguous route.
-8. Read the Windows route from exactly one `SoftwareLicensingService`. An explicitly configured route takes precedence, followed by the DNS-discovered route and then DNS discovery.
-9. If the normal inventory includes Microsoft 365, execute the read-only privacy pipeline in section 7.
-10. `LicenseEligibilityEvaluator` produces an eligible result only when all required data is reliable.
-11. Create `InventorySnapshot`. The UI consumes the snapshot and fixed presentation methods instead of querying the system directly.
+7. Find one trusted Office script and determine Office bitness from its fixed Program Files root. Parse, deduplicate, and normalize the merged Volume KMS Client Activation IDs into an exact set of canonical GUIDs.
+8. Treat only modern `SoftwareLicensingProduct` as authoritative for the Office route. Query the fixed Office `ApplicationID` and every exact ID above while projecting only `ID`, the configured KMS host/port, and the discovered KMS host/port. Every expected ID must be returned exactly once, and all products must report the same semantic route.
+9. Only when the authoritative Office WMI route cannot be read reliably, read the registry view matching Office bitness as an internal, non-authoritative fallback. That value is hidden from the UI and cannot make Office eligible or verify an operation or rollback.
+10. Read the Windows route from exactly one `SoftwareLicensingService`. An explicitly configured route takes precedence, followed by the DNS-discovered route and then DNS discovery.
+11. If the normal inventory includes Microsoft 365, execute the read-only privacy pipeline in section 7.
+12. `LicenseEligibilityEvaluator` produces an eligible result only when all required data is reliable.
+13. Create `InventorySnapshot`. The UI consumes the snapshot and fixed presentation methods instead of querying the system directly; a non-authoritative Office route appears as not reliably readable instead of exposing a registry host or port.
 
 Errors accumulate as `InventoryError` values so partial reliable data can still be shown. However, an error affecting a target's eligibility must keep that target read-only. The UI must distinguish an empty collection from a failed query.
 
@@ -158,7 +160,7 @@ Windows is operable only when all of the following hold:
 Office is operable only when all of the following hold:
 
 - Modern and legacy provider queries are reliable and do not conflict.
-- There is exactly one trusted `OSPP.VBS`, and the route is not ambiguous.
+- There is exactly one trusted `OSPP.VBS`, and modern `SoftwareLicensingProduct` reports one authoritative, non-ambiguous common route for the exact canonical eligible ID set.
 - There is at least one Office, Project, or Visio record; every record is a recognized `VolumeKmsClient` with a valid ID.
 - There is no mixed Retail, MAK, Subscription, other Volume, or Unknown channel.
 
@@ -205,12 +207,12 @@ UAC cancellation is recognized as Win32 error 1223 and returns to the normal UI 
 
 For a target whose route may change, the transaction principle is:
 
-1. Capture the original route.
+1. Capture the original route; Office accepts only a route from the authoritative modern provider.
 2. Apply the fixed change.
-3. Re-read the route through the direct interface and/or a fresh inventory.
+3. Re-read the route through the direct interface and a fresh inventory; Office must retain the exact same canonical eligible ID set and eligibility.
 4. Activate the specifically selected product.
-5. Re-read inventory and confirm that the correct product is actually Licensed.
-6. If any step fails, restore only that target's original route and verify the rollback again.
+5. Re-read inventory, confirm that the exact product set is unchanged, and confirm that the correct products are actually Licensed.
+6. If any step fails, restore only that target's original route and verify the rollback through the same provider used for operation verification.
 
 `Activate Now` does not change a route, so a failure needs no route rollback. A WMI method return, script exit code, or successful process start alone must never be treated as success.
 
@@ -226,20 +228,35 @@ Windows uses only official Software Protection WMI classes in local `root\cimv2`
 - `SoftwareLicensingService.ClearKeyManagementServicePort`
 - `Activate()` on exactly one selected `SoftwareLicensingProduct`
 
-Service and product queries must each resolve to exactly one object, method return values must be zero, and WMI options use an eight-second timeout. The activation query may use only a previously validated canonical GUID; never replace it with name matching or broad activation.
+Service and product queries must each resolve to exactly one object, and WMI options use an eight-second timeout. The activation query may use only a previously validated canonical GUID; never replace it with name matching or broad activation.
+
+Outputs from `SoftwareLicensingService` and `SoftwareLicensingProduct` methods have these semantics:
+
+- When the output contains a parseable `ReturnValue`, a nonzero value is an immediate method failure. Zero means only that the provider did not report a known method failure; it does not by itself prove that the requested system state was achieved.
+- A null output, an output without a `ReturnValue` property, or a null/`DBNull` value is indeterminate and must not directly be declared either success or failure. Processing must continue to the existing postconditions: a route mutation is checked first by direct `ReadRoute()` and then by fresh inventory, while activation is checked as `Licensed` for the exact Activation ID in fresh inventory.
+- If the provider silently accepts a call without changing state, the direct or fresh reread must fail closed. Neither the absence of an exception, missing output, nor `ReturnValue=0` may be treated as proof that a silent no-op succeeded.
+- Rollback follows the same rule: restore-method results do not replace a reread. The route must be read directly again and exactly compared with the saved route; if restoration cannot be proved, rollback is reported as unverified.
 
 ### 9.2 Office
 
-Office runs only one trusted `Office16\OSPP.VBS` through Windows `cscript.exe`, using these four fixed switches:
+Office runs only one trusted `Office16\OSPP.VBS` through a fixed Windows Script Host matching Office bitness, using these four fixed switches. x64 Office uses `System32\cscript.exe` beneath the Windows directory; x86 Office on x64 Windows uses `SysWOW64\cscript.exe`. Selection depends only on whether the trusted script is under Program Files or Program Files (x86); the application must not search `PATH` or accept a caller-provided executable:
 
 - `/sethst:<validated-host>`
 - `/setprt:<validated-port>`
 - `/remhst`
 - `/act`
 
-Do not add `/inpkey`, `/unpkey`, `/rearm`, license-file operations, or arbitrary switch pass-through. Each script has a 60-second maximum. Full stdout and stderr are not retained; only a nonzero safe `0xXXXXXXXX` error code is collected. A nonzero safe HRESULT is a failure even when the exit code is zero, and final success still requires re-reading the route and every Office Volume KMS record.
+Do not add `/inpkey`, `/unpkey`, `/rearm`, license-file operations, or arbitrary switch pass-through. Each script has a 60-second maximum. Full stdout and stderr are not retained; only a nonzero safe `0xXXXXXXXX` error code is collected. A nonzero safe HRESULT is a failure even when the exit code is zero.
 
-Office rollback preserves an original explicit route, DNS discovery, or DNS discovery with a custom port. When an explicit host had no stated port, rollback restores the semantic default port 1688.
+Office route and operation verification have these additional contracts:
+
+- The authoritative route reread queries only modern `SoftwareLicensingProduct`. Its WMI query fixes the Office `ApplicationID`, builds allowlist predicates from the parsed and canonicalized exact Activation IDs in the initial eligible snapshot, and projects only `ID`, `KeyManagementServiceMachine`, `KeyManagementServicePort`, `DiscoveredKeyManagementServiceMachineName`, and `DiscoveredKeyManagementServiceMachinePort`. Never add partial/full product-key fields or replace this projection with `SELECT *`.
+- Every reread creates a fresh inventory, revalidates Office eligibility, and requires the current canonical Volume KMS Client ID set to exactly equal the initial set. A missing, extra, duplicate, invalid, or reclassified product fails closed.
+- Modern provider results must contain every exact ID exactly once, and all rows must resolve to the same configured route, DNS-discovered route, or DNS discovery. The registry fallback is always non-authoritative; it cannot pass route or rollback verification and is never shown in the UI.
+- Provider synchronization can briefly delay a route update. Route verification after set, restore, or rollback therefore reads at most three times, waiting exactly 150 ms between failed attempts. Only the state read is retried; `/sethst`, `/setprt`, and `/remhst` mutations must not be resent.
+- `/act` runs only after route verification succeeds. A fresh inventory then confirms the exact ID set, eligibility, and `Licensed` state of every target record. A started script or zero exit code alone never proves success.
+
+Office rollback preserves an original explicit route, DNS discovery, or DNS discovery with a custom port. When an explicit host had no stated port, rollback restores the semantic default port 1688. After the restore mutation, rollback must be verified through the same modern `SoftwareLicensingProduct` provider, the same exact canonical IDs, and the same three-read/150-ms policy; the registry fallback cannot prove rollback success.
 
 ## 10. Endpoint and trusted-path security
 
@@ -282,7 +299,9 @@ Do not generalize the resolver to accept environment variables, the current dire
 - A refresh creates a CTS and performs inventory on a background task. Closing the form cancels and disposes it.
 - After every `await`, disposal state is checked before controls are updated.
 - Actions are disabled while refreshing, and refresh is disabled during an operation, preventing eligibility and presentation states from interleaving.
-- Checkbox `Enabled` values derive entirely from the latest snapshot eligibility; a new snapshot resets checked state.
+- Checkbox `Enabled` values derive entirely from the latest snapshot eligibility. Eligibility is technical operability, not organization authorization, so the first successful snapshot enables eligible targets without selecting any of them.
+- Before a later refresh, the UI captures only targets explicitly selected by the user. `TargetSelectionPolicy` retains a target only if it remains eligible and its identity is unchanged: the same canonical Windows product ID or the same sorted canonical Office product-ID set. A newly eligible, ineligible, duplicate-ID, malformed-ID, or identity-changed target is unselected. The policy must never add a target that the user did not select.
+- The settings area keeps a visible English notice that users must select only targets explicitly authorized by their organization.
 - After the UAC child exits, success or failure is followed by a refresh that replaces the stale snapshot with actual state.
 - An unexpected inventory exception displays only a fixed safe message rather than exception details.
 
@@ -294,8 +313,8 @@ The test project is a `net462` x64 console EXE. It tests internal logic through 
 
 - `Program.cs` registers three groups and returns exit code 0 or 1.
 - `TestSuite.cs` provides sequential execution and `AssertEx`.
-- `CoreTests.cs` covers endpoints, mappings, eligibility, provider merging, the M365 parser, redaction, trusted paths/ACLs, registry views, the WMI deadline, and process timeout.
-- `ActionTests.cs` covers the elevation parser, UAC cancellation, per-target isolation, Windows/Office success, verification failures, and rollback.
+- `CoreTests.cs` covers endpoints, mappings, eligibility, safe target-selection retention and identity changes, provider merging, the M365 parser, redaction, trusted paths/ACLs, Office exact-ID route queries/authority, hiding non-authoritative registry routes, registry views, the WMI deadline, and process timeout.
+- `ActionTests.cs` covers the elevation parser, UAC cancellation, per-target isolation, Windows/Office success, Windows nonzero-`ReturnValue` rejection, indeterminate missing method output, silent-no-op postcondition failure, rollback rereads, Office fresh exact-ID/eligibility verification, three-read/150-ms route retries without resending mutations, same-provider rollback, and x86/x64 `cscript.exe` selection.
 - `RepositoryTests.cs` statically checks WMI projections, the product-key prohibition, the OSPP switch allowlist, English surface text, pinned Action SHAs, workflow boundaries, dependencies, and safe cleanup policy.
 - `TestData.cs` constructs only conspicuously synthetic GUIDs, products, routes, and snapshots.
 
@@ -411,7 +430,7 @@ First express the allow and deny matrix as fixtures around `LicenseEligibilityEv
 
 ### Support a new Office installation path or version
 
-Accept only a fixed path confirmed by official Microsoft documentation. Update the candidate allowlist, elevated exact-path policy, registry-view selection, reparse/ACL tests, ambiguity scenarios, compatibility tables, and both document languages. Never accept an arbitrary script path from the registry or user input.
+Accept only a fixed path confirmed by official Microsoft documentation. Update the candidate allowlist, elevated exact-path policy, installation-root-based `System32`/`SysWOW64` script-host selection, non-authoritative fallback registry view, reparse/ACL tests, ambiguity scenarios, compatibility tables, and both document languages. Never accept an arbitrary script path from the registry or user input.
 
 ### Add or change an elevated action
 
@@ -438,7 +457,7 @@ Then follow the symptom:
 - **Compilation or locked restore fails:** Confirm `dotnet --version` against `global.json` and make sure both lock files match the exact PackageReference. Do not hide a CI problem with an unlocked restore.
 - **A test fails:** Run `tests\KmsClientManager.Tests\bin\x64\Release\net462\KmsClientManager.Tests.exe` directly. The first failure is usually closest to the broken security contract.
 - **Inventory times out:** Use `InventoryError.Code` to identify the Windows, Office, or vnext subsystem. Validate cancellation and deadline behavior; do not remove the timeout or replace it with an infinite wait.
-- **Office is ambiguous:** Check for multiple trusted scripts, provider conflicts, or differing registry views. ACL and path details can be sensitive; inspect them locally in an authorized environment and do not paste them into a public issue.
+- **Office is ambiguous or its route is not reliably readable:** Check for multiple trusted scripts, provider conflicts, or modern `SoftwareLicensingProduct` omitting an exact eligible ID, returning a duplicate ID, or reporting different routes across IDs. Registry values are a hidden, non-authoritative fallback and cannot override this result. ACL, path, and host details can be sensitive; inspect them locally in an authorized environment and do not paste them into a public issue.
 - **M365 has no data:** Distinguish an absent script from a `VNEXT_*` error. Never save raw diagnostic output; reproduce parser defects with a synthetic fixture.
 - **UAC is cancelled or fails to start:** Confirm that error 1223 cancellation is distinct from other startup failures and that the normal process does not request UAC a second time.
 - **An operation reports failure:** Use the safe code to distinguish apply, route reread, activation reread, and rollback failures. Do not interpret exit code zero as activation.
@@ -453,6 +472,7 @@ Persistent logging is prohibited. Prefer a debugger and synthetic data for tempo
 - [ ] The change remains within legitimate KMS client administration and adds no product key, public host, arbitrary command, or general-purpose elevation.
 - [ ] The worktree contains only intended source and documentation, with no EXE, ZIP, `dist`, `bin`, `obj`, log, IDE state, or sensitive data.
 - [ ] UI, source, tests, and GitHub documents are English; both READMEs and both maintenance guides remain aligned.
+- [ ] Retake the README application image from a sanitized environment after any relevant UI change. It must contain no internal host, account, tenant, product key, or organization data, and it must show the safe initial state with eligible targets unselected and action buttons disabled.
 - [ ] Run the target version through `build.ps1` on a clean x64 Windows system; locked restore, audit, tests, English checks, and size checks all pass.
 - [ ] `dist` contains one x64 EXE, its file version is `MAJOR.MINOR.PATCH.0`, and it is no larger than 2 MiB.
 - [ ] Perform a read-only startup/refresh smoke test on an authorized test machine and confirm no UAC prompt, UI freeze, or persistent file.
@@ -474,14 +494,14 @@ No refactor, optimization, or feature may break these conditions:
 1. Normal inventory needs no UAC. Only an explicitly selected change or activation elevates, once.
 2. Only an existing, unambiguously classified Volume KMS Client is writable. Retail, OEM, MAK, Subscription, mixed, unknown, and unreliable states are always read-only.
 3. Full or partial product keys are never queried, displayed, entered, stored, or forwarded.
-4. WMI queries only required fields and has row and time limits. Unknown or timed out is neither success nor proof that a product is absent.
+4. WMI queries only required fields and has row and time limits; Office route queries are additionally pinned to the modern provider and the exact canonical eligible ID set. Unknown, missing, duplicate, or timed out is neither success nor proof that a product is absent.
 5. Microsoft 365 is always read-only. Its model retains only product/type/state, raw diagnostics are never persisted, and the elevated process never runs it.
 6. Host and port are revalidated in normal and elevated processes. Shell text, URLs, paths, Unicode, and IPv6 literals are rejected.
 7. The elevation CLI is a fixed allowlist grammar with no arbitrary commands, script paths, remote targets, credentials, or keys.
-8. Official Office and PowerShell tools come from fixed paths and pass containment, reparse, owner, and ACL checks, repeated after elevation.
-9. Windows calls only fixed Software Licensing WMI methods. Office calls only `/sethst`, `/setprt`, `/remhst`, and `/act`.
-10. Success is proven by re-reading the route and licensing state. Process startup or exit code zero is insufficient.
-11. Route changes are per-target transactions. A failure rolls back only that target and does not undo another target's verified success.
+8. Official Office and PowerShell tools come from fixed paths and pass containment, reparse, owner, and ACL checks, repeated after elevation. The Office script host is fixed to x64 `System32` or x86 `SysWOW64` from the trusted installation root and is never searched through `PATH`.
+9. Windows calls only fixed Software Licensing WMI methods. A present nonzero `ReturnValue` is a failure, while missing output/`ReturnValue` is indeterminate; neither can bypass the postcondition. Office calls only `/sethst`, `/setprt`, `/remhst`, and `/act`.
+10. Success is proven by re-reading the route and licensing state; a Windows silent no-op must fail closed, and Office must use the modern provider, a fresh exact ID set, and fresh eligibility. A non-authoritative registry value, process startup, missing method output, or exit code zero is insufficient.
+11. Route changes are per-target transactions. Windows and Office rollback must be verified by rereading state; Office route retry re-reads only and never resends a mutation, and rollback is verified by the same provider. A failure rolls back only that target and does not undo another target's verified success.
 12. The application creates no configuration, persistent log, telemetry, background service, scheduled task, automatic updater, or secret store.
 13. Automated tests use only fakes and sanitized fixtures and never touch real KMS configuration.
 14. The deliverable is one small x64 EXE. Binaries are published only through GitHub Releases and never committed.

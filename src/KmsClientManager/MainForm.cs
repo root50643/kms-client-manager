@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
@@ -124,7 +125,7 @@ namespace KmsClientManager
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 ColumnCount = 6,
-                RowCount = 3
+                RowCount = 4
             };
             settingsTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             settingsTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -158,11 +159,17 @@ namespace KmsClientManager
             settingsTable.Controls.Add(windowsTargetCheckBox, 4, 0);
             settingsTable.Controls.Add(officeTargetCheckBox, 5, 0);
 
+            Label targetSelectionNotice = CreateSecondaryLabel();
+            targetSelectionNotice.Text = "Select only targets explicitly authorized by your organization. Eligible targets are not selected automatically.";
+            targetSelectionNotice.ForeColor = Color.DarkRed;
+            settingsTable.Controls.Add(targetSelectionNotice, 0, 1);
+            settingsTable.SetColumnSpan(targetSelectionNotice, 6);
+
             windowsEligibilityLabel = CreateSecondaryLabel();
             officeEligibilityLabel = CreateSecondaryLabel();
-            settingsTable.Controls.Add(windowsEligibilityLabel, 0, 1);
+            settingsTable.Controls.Add(windowsEligibilityLabel, 0, 2);
             settingsTable.SetColumnSpan(windowsEligibilityLabel, 3);
-            settingsTable.Controls.Add(officeEligibilityLabel, 3, 1);
+            settingsTable.Controls.Add(officeEligibilityLabel, 3, 2);
             settingsTable.SetColumnSpan(officeEligibilityLabel, 3);
 
             FlowLayoutPanel buttons = new FlowLayoutPanel
@@ -185,7 +192,7 @@ namespace KmsClientManager
             buttons.Controls.Add(activateButton);
             buttons.Controls.Add(restoreButton);
             buttons.Controls.Add(refreshButton);
-            settingsTable.Controls.Add(buttons, 0, 2);
+            settingsTable.Controls.Add(buttons, 0, 3);
             settingsTable.SetColumnSpan(buttons, 6);
             root.Controls.Add(settingsGroup, 0, 2);
 
@@ -219,6 +226,8 @@ namespace KmsClientManager
                 return;
             }
 
+            InventorySnapshot previousSnapshot = snapshot;
+            ProductTarget previousSelection = SelectedTargets();
             isRefreshing = true;
             refreshCancellation = new CancellationTokenSource();
             statusLabel.Text = "Reading licensing status...";
@@ -232,8 +241,12 @@ namespace KmsClientManager
                     return;
                 }
 
+                ProductTarget retainedSelection = TargetSelectionPolicy.Retain(
+                    previousSelection,
+                    previousSnapshot,
+                    current);
                 snapshot = current;
-                DisplaySnapshot(current);
+                DisplaySnapshot(current, retainedSelection);
             }
             catch (OperationCanceledException)
             {
@@ -267,7 +280,7 @@ namespace KmsClientManager
             }
         }
 
-        private void DisplaySnapshot(InventorySnapshot current)
+        private void DisplaySnapshot(InventorySnapshot current, ProductTarget retainedSelection)
         {
             WindowsSystemInfo windows = current.Windows;
             windowsNameValue.Text = windows.IsReadReliable ? EmptyFallback(windows.Caption) : "Unable to read reliably";
@@ -275,7 +288,7 @@ namespace KmsClientManager
                 ? string.Format(CultureInfo.InvariantCulture, "{0} (build {1})", EmptyFallback(windows.Version), EmptyFallback(windows.BuildNumber))
                 : "Unable to read reliably";
             windowsRouteValue.Text = FormatRoute(current.WindowsRoute);
-            officeRouteValue.Text = FormatRoute(current.OfficeRoute);
+            officeRouteValue.Text = InventoryPresentation.FormatOfficeRoute(current);
 
             windowsGrid.Rows.Clear();
             foreach (ProductLicenseRecord product in current.WindowsProducts)
@@ -319,10 +332,10 @@ namespace KmsClientManager
 
             bool windowsEligible = current.WindowsEligibility.IsEligible;
             bool officeEligible = current.OfficeEligibility.IsEligible;
-            windowsTargetCheckBox.Enabled = windowsEligible;
-            officeTargetCheckBox.Enabled = officeEligible;
-            windowsTargetCheckBox.Checked = windowsEligible;
-            officeTargetCheckBox.Checked = officeEligible;
+            windowsTargetCheckBox.Checked = windowsEligible
+                && (retainedSelection & ProductTarget.Windows) == ProductTarget.Windows;
+            officeTargetCheckBox.Checked = officeEligible
+                && (retainedSelection & ProductTarget.Office) == ProductTarget.Office;
             windowsEligibilityLabel.Text = InventoryPresentation.FormatEligibility("Windows", current.WindowsEligibility);
             officeEligibilityLabel.Text = InventoryPresentation.FormatEligibility("Office", current.OfficeEligibility);
             windowsEligibilityLabel.ForeColor = windowsEligible ? Color.DarkGreen : Color.DarkRed;
@@ -678,8 +691,170 @@ namespace KmsClientManager
         }
     }
 
+    internal static class TargetSelectionPolicy
+    {
+        internal static ProductTarget Retain(
+            ProductTarget previousSelection,
+            InventorySnapshot previousSnapshot,
+            InventorySnapshot currentSnapshot)
+        {
+            if (previousSnapshot == null || currentSnapshot == null)
+            {
+                return ProductTarget.None;
+            }
+
+            ProductTarget retained = ProductTarget.None;
+            if ((previousSelection & ProductTarget.Windows) == ProductTarget.Windows
+                && HasSameWindowsIdentity(previousSnapshot, currentSnapshot))
+            {
+                retained |= ProductTarget.Windows;
+            }
+
+            if ((previousSelection & ProductTarget.Office) == ProductTarget.Office
+                && HasSameOfficeIdentity(previousSnapshot, currentSnapshot))
+            {
+                retained |= ProductTarget.Office;
+            }
+
+            return retained;
+        }
+
+        private static bool HasSameWindowsIdentity(
+            InventorySnapshot previousSnapshot,
+            InventorySnapshot currentSnapshot)
+        {
+            Guid previousId;
+            Guid currentId;
+            return TryGetEligibleWindowsId(previousSnapshot, out previousId)
+                && TryGetEligibleWindowsId(currentSnapshot, out currentId)
+                && previousId == currentId;
+        }
+
+        private static bool TryGetEligibleWindowsId(InventorySnapshot snapshot, out Guid productId)
+        {
+            productId = Guid.Empty;
+            return snapshot.WindowsEligibility != null
+                && snapshot.WindowsEligibility.IsEligible
+                && Guid.TryParse(snapshot.WindowsEligibility.ProductId, out productId);
+        }
+
+        private static bool HasSameOfficeIdentity(
+            InventorySnapshot previousSnapshot,
+            InventorySnapshot currentSnapshot)
+        {
+            IList<Guid> previousIds;
+            IList<Guid> currentIds;
+            if (!TryGetEligibleOfficeIds(previousSnapshot, out previousIds)
+                || !TryGetEligibleOfficeIds(currentSnapshot, out currentIds)
+                || previousIds.Count != currentIds.Count)
+            {
+                return false;
+            }
+
+            for (int index = 0; index < previousIds.Count; index++)
+            {
+                if (previousIds[index] != currentIds[index])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool TryGetEligibleOfficeIds(
+            InventorySnapshot snapshot,
+            out IList<Guid> productIds)
+        {
+            List<Guid> canonicalIds = new List<Guid>();
+            productIds = canonicalIds;
+            if (snapshot.OfficeEligibility == null || !snapshot.OfficeEligibility.IsEligible)
+            {
+                return false;
+            }
+
+            HashSet<Guid> uniqueIds = new HashSet<Guid>();
+            foreach (ProductLicenseRecord product in snapshot.OfficeProducts)
+            {
+                Guid productId;
+                if (product == null
+                    || product.Channel != LicenseChannel.VolumeKmsClient
+                    || product.State == LicenseState.Unknown
+                    || !Guid.TryParse(product.ProductId, out productId)
+                    || !uniqueIds.Add(productId))
+                {
+                    return false;
+                }
+            }
+
+            if (uniqueIds.Count == 0)
+            {
+                return false;
+            }
+
+            canonicalIds.AddRange(uniqueIds);
+            canonicalIds.Sort();
+            return true;
+        }
+    }
+
     internal static class InventoryPresentation
     {
+        internal static string FormatOfficeRoute(InventorySnapshot snapshot)
+        {
+            if (snapshot == null)
+            {
+                return "Unable to read reliably";
+            }
+
+            bool hasKmsClient = false;
+            foreach (ProductLicenseRecord product in snapshot.OfficeProducts)
+            {
+                if (product != null && product.Channel == LicenseChannel.VolumeKmsClient)
+                {
+                    hasKmsClient = true;
+                    break;
+                }
+            }
+
+            if (!hasKmsClient)
+            {
+                return "Not applicable";
+            }
+
+            if (!snapshot.OfficeRouteIsAuthoritative)
+            {
+                return "Unable to read reliably";
+            }
+
+            KmsRoute route = snapshot.OfficeRoute;
+            if (route == null)
+            {
+                return "Unable to read reliably";
+            }
+
+            if (route.IsAmbiguous)
+            {
+                return "Unable to read reliably (ambiguous route)";
+            }
+
+            string source;
+            switch (route.Source)
+            {
+                case KmsRouteSource.Configured:
+                    source = "configured";
+                    break;
+                case KmsRouteSource.DnsDiscovered:
+                    source = "DNS discovered";
+                    break;
+                default:
+                    source = "DNS discovery";
+                    break;
+            }
+
+            return route.DisplayText + " (" + source + ")";
+        }
+
         internal static string FormatRefreshTime(DateTime value)
         {
             return value.ToString("HH:mm:ss", CultureInfo.InvariantCulture);

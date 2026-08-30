@@ -5,21 +5,32 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
+using System.Threading;
+using Microsoft.Win32;
 
 namespace KmsClientManager
 {
     internal class OfficeLicensingActions
     {
+        private const int RouteReadAttempts = 3;
+        private const int RouteReadDelayMilliseconds = 150;
         private readonly OfficeScriptExecutor scriptExecutor;
+        private readonly Action<int> delay;
 
         internal OfficeLicensingActions()
-            : this(new OfficeScriptExecutor())
+            : this(new OfficeScriptExecutor(), Thread.Sleep)
         {
         }
 
         internal OfficeLicensingActions(OfficeScriptExecutor scriptExecutor)
+            : this(scriptExecutor, Thread.Sleep)
+        {
+        }
+
+        internal OfficeLicensingActions(OfficeScriptExecutor scriptExecutor, Action<int> delay)
         {
             this.scriptExecutor = scriptExecutor ?? throw new ArgumentNullException("scriptExecutor");
+            this.delay = delay ?? throw new ArgumentNullException("delay");
         }
 
         internal virtual ActionResult Execute(
@@ -29,19 +40,30 @@ namespace KmsClientManager
             Func<InventorySnapshot> readInventory)
         {
             KmsRoute originalRoute = initialInventory.OfficeRoute;
+            IList<string> expectedProductIds = GetExactEligibleProductIds(initialInventory);
             bool routeMayHaveChanged = false;
 
             try
             {
+                if (expectedProductIds.Count == 0 || !initialInventory.OfficeRouteIsAuthoritative)
+                {
+                    throw new LicensingOperationException("OFFICE_ROUTE_PROVIDER_UNAVAILABLE");
+                }
+
+                if (initialInventory.OfficeEligibility == null || !initialInventory.OfficeEligibility.IsEligible)
+                {
+                    throw new LicensingOperationException("OFFICE_ELIGIBILITY_CHANGED");
+                }
+
                 switch (request.Action)
                 {
                     case ElevatedAction.SetActivate:
                         routeMayHaveChanged = true;
                         EnsureSucceeded(scriptExecutor.SetHost(trustedScriptPath, request.Host), "OFFICE_SET_HOST_FAILED");
                         EnsureSucceeded(scriptExecutor.SetPort(trustedScriptPath, request.Port), "OFFICE_SET_PORT_FAILED");
-                        VerifyConfiguredRoute(readInventory(), request.Host, request.Port);
+                        VerifyConfiguredRoute(readInventory, expectedProductIds, request.Host, request.Port);
                         EnsureSucceeded(scriptExecutor.Activate(trustedScriptPath), "OFFICE_ACTIVATION_FAILED");
-                        VerifyLicensed(readInventory());
+                        VerifyLicensed(readInventory(), expectedProductIds);
                         return ActionResult.Success(
                             ProductTarget.Office,
                             "OFFICE_SET_AND_ACTIVATED",
@@ -49,7 +71,7 @@ namespace KmsClientManager
 
                     case ElevatedAction.Activate:
                         EnsureSucceeded(scriptExecutor.Activate(trustedScriptPath), "OFFICE_ACTIVATION_FAILED");
-                        VerifyLicensed(readInventory());
+                        VerifyLicensed(readInventory(), expectedProductIds);
                         return ActionResult.Success(
                             ProductTarget.Office,
                             "OFFICE_ACTIVATED",
@@ -58,9 +80,9 @@ namespace KmsClientManager
                     case ElevatedAction.Restore:
                         routeMayHaveChanged = true;
                         EnsureSucceeded(scriptExecutor.RemoveHost(trustedScriptPath), "OFFICE_CLEAR_HOST_FAILED");
-                        VerifyDnsDiscovery(readInventory());
+                        VerifyDnsDiscovery(readInventory, expectedProductIds);
                         EnsureSucceeded(scriptExecutor.Activate(trustedScriptPath), "OFFICE_ACTIVATION_FAILED");
-                        VerifyLicensed(readInventory());
+                        VerifyLicensed(readInventory(), expectedProductIds);
                         return ActionResult.Success(
                             ProductTarget.Office,
                             "OFFICE_DNS_RESTORED",
@@ -76,7 +98,7 @@ namespace KmsClientManager
             catch (LicensingOperationException exception)
             {
                 bool rollbackVerified = !routeMayHaveChanged
-                    || TryRollback(trustedScriptPath, originalRoute, readInventory);
+                    || TryRollback(trustedScriptPath, originalRoute, expectedProductIds, readInventory);
                 return ActionResult.Failure(
                     ProductTarget.Office,
                     exception.SafeCode,
@@ -85,7 +107,7 @@ namespace KmsClientManager
             catch (Exception exception) when (ExceptionPolicy.IsExpected(exception))
             {
                 bool rollbackVerified = !routeMayHaveChanged
-                    || TryRollback(trustedScriptPath, originalRoute, readInventory);
+                    || TryRollback(trustedScriptPath, originalRoute, expectedProductIds, readInventory);
                 return ActionResult.Failure(
                     ProductTarget.Office,
                     "OFFICE_ACTION_FAILED",
@@ -121,61 +143,74 @@ namespace KmsClientManager
             }
         }
 
-        private static void VerifyConfiguredRoute(InventorySnapshot inventory, string host, int port)
+        private void VerifyConfiguredRoute(
+            Func<InventorySnapshot> readInventory,
+            IList<string> expectedProductIds,
+            string host,
+            int port)
         {
-            KmsRoute route = inventory == null ? null : inventory.OfficeRoute;
-            if (route == null
-                || route.IsAmbiguous
-                || !string.Equals(route.Host, host, StringComparison.OrdinalIgnoreCase)
-                || !route.Port.HasValue
-                || route.Port.Value != port)
+            string failureCode = "OFFICE_ROUTE_PROVIDER_UNAVAILABLE";
+            for (int attempt = 0; attempt < RouteReadAttempts; attempt++)
             {
-                throw new LicensingOperationException("OFFICE_ROUTE_REREAD_FAILED");
-            }
-        }
-
-        private static void VerifyDnsDiscovery(InventorySnapshot inventory)
-        {
-            KmsRoute route = inventory == null ? null : inventory.OfficeRoute;
-            if (route == null
-                || route.IsAmbiguous
-                || (route.Source != KmsRouteSource.None && route.Source != KmsRouteSource.DnsDiscovered))
-            {
-                throw new LicensingOperationException("OFFICE_DNS_REREAD_FAILED");
-            }
-        }
-
-        private static void VerifyLicensed(InventorySnapshot inventory)
-        {
-            if (inventory == null)
-            {
-                throw new LicensingOperationException("OFFICE_STATE_REREAD_FAILED");
-            }
-
-            int matches = 0;
-            foreach (ProductLicenseRecord product in inventory.OfficeProducts)
-            {
-                if (product == null || product.Channel != LicenseChannel.VolumeKmsClient)
+                InventorySnapshot inventory = readInventory();
+                failureCode = GetConfiguredRouteFailureCode(inventory, expectedProductIds, host, port);
+                if (failureCode == null)
                 {
-                    throw new LicensingOperationException("OFFICE_STATE_REREAD_FAILED");
+                    return;
                 }
 
-                matches++;
+                DelayBeforeRetry(attempt);
+            }
+
+            throw new LicensingOperationException(failureCode);
+        }
+
+        private void VerifyDnsDiscovery(
+            Func<InventorySnapshot> readInventory,
+            IList<string> expectedProductIds)
+        {
+            string failureCode = "OFFICE_ROUTE_PROVIDER_UNAVAILABLE";
+            for (int attempt = 0; attempt < RouteReadAttempts; attempt++)
+            {
+                InventorySnapshot inventory = readInventory();
+                failureCode = GetDnsRouteFailureCode(inventory, expectedProductIds);
+                if (failureCode == null)
+                {
+                    return;
+                }
+
+                DelayBeforeRetry(attempt);
+            }
+
+            throw new LicensingOperationException(failureCode);
+        }
+
+        private static void VerifyLicensed(InventorySnapshot inventory, IList<string> expectedProductIds)
+        {
+            string productFailure = GetProductIdentityFailureCode(inventory, expectedProductIds);
+            if (productFailure != null)
+            {
+                throw new LicensingOperationException(productFailure);
+            }
+
+            if (inventory.OfficeEligibility == null || !inventory.OfficeEligibility.IsEligible)
+            {
+                throw new LicensingOperationException("OFFICE_ELIGIBILITY_CHANGED");
+            }
+
+            foreach (ProductLicenseRecord product in inventory.OfficeProducts)
+            {
                 if (product.State != LicenseState.Licensed)
                 {
                     throw new LicensingOperationException("OFFICE_NOT_LICENSED");
                 }
-            }
-
-            if (matches == 0)
-            {
-                throw new LicensingOperationException("OFFICE_STATE_REREAD_FAILED");
             }
         }
 
         private bool TryRollback(
             string scriptPath,
             KmsRoute originalRoute,
+            IList<string> expectedProductIds,
             Func<InventorySnapshot> readInventory)
         {
             try
@@ -203,12 +238,11 @@ namespace KmsClientManager
 
                     EnsureSucceeded(scriptExecutor.SetPort(scriptPath, validatedPort), "OFFICE_ROLLBACK_PORT_FAILED");
 
-                    InventorySnapshot restored = readInventory();
-                    KmsRoute restoredRoute = restored == null ? null : restored.OfficeRoute;
-                    return restoredRoute != null
-                        && !restoredRoute.IsAmbiguous
-                        && string.Equals(restoredRoute.Host, normalizedHost, StringComparison.OrdinalIgnoreCase)
-                        && (restoredRoute.Port ?? 1688) == expectedPort;
+                    return TryVerifyConfiguredRoute(
+                        readInventory,
+                        expectedProductIds,
+                        normalizedHost,
+                        expectedPort);
                 }
 
                 EnsureSucceeded(scriptExecutor.RemoveHost(scriptPath), "OFFICE_ROLLBACK_DNS_FAILED");
@@ -229,18 +263,210 @@ namespace KmsClientManager
                         "OFFICE_ROLLBACK_PORT_FAILED");
                 }
 
-                InventorySnapshot dnsInventory = readInventory();
-                KmsRoute dnsRoute = dnsInventory == null ? null : dnsInventory.OfficeRoute;
-                return dnsRoute != null
-                    && !dnsRoute.IsAmbiguous
-                    && string.IsNullOrEmpty(dnsRoute.Host)
-                    && (!IsPortOnlyRoute(originalRoute) || dnsRoute.Port == originalRoute.Port)
-                    && (dnsRoute.Source == KmsRouteSource.None || dnsRoute.Source == KmsRouteSource.DnsDiscovered);
+                return TryVerifyDnsRoute(
+                    readInventory,
+                    expectedProductIds,
+                    IsPortOnlyRoute(originalRoute) ? originalRoute.Port : null);
             }
             catch (Exception exception) when (ExceptionPolicy.IsExpected(exception))
             {
                 return false;
             }
+        }
+
+        private bool TryVerifyConfiguredRoute(
+            Func<InventorySnapshot> readInventory,
+            IList<string> expectedProductIds,
+            string host,
+            int port)
+        {
+            for (int attempt = 0; attempt < RouteReadAttempts; attempt++)
+            {
+                if (GetConfiguredRouteFailureCode(readInventory(), expectedProductIds, host, port) == null)
+                {
+                    return true;
+                }
+
+                DelayBeforeRetry(attempt);
+            }
+
+            return false;
+        }
+
+        private bool TryVerifyDnsRoute(
+            Func<InventorySnapshot> readInventory,
+            IList<string> expectedProductIds,
+            int? expectedPort)
+        {
+            for (int attempt = 0; attempt < RouteReadAttempts; attempt++)
+            {
+                InventorySnapshot inventory = readInventory();
+                if (GetDnsRouteFailureCode(inventory, expectedProductIds) == null
+                    && (!expectedPort.HasValue || inventory.OfficeRoute.Port == expectedPort))
+                {
+                    return true;
+                }
+
+                DelayBeforeRetry(attempt);
+            }
+
+            return false;
+        }
+
+        private void DelayBeforeRetry(int completedAttempt)
+        {
+            if (completedAttempt + 1 < RouteReadAttempts)
+            {
+                delay(RouteReadDelayMilliseconds);
+            }
+        }
+
+        private static string GetConfiguredRouteFailureCode(
+            InventorySnapshot inventory,
+            IList<string> expectedProductIds,
+            string host,
+            int port)
+        {
+            string productFailure = GetProductIdentityFailureCode(inventory, expectedProductIds);
+            if (productFailure != null)
+            {
+                return productFailure;
+            }
+
+            if (!inventory.OfficeRouteIsAuthoritative || inventory.OfficeRoute == null)
+            {
+                return "OFFICE_ROUTE_PROVIDER_UNAVAILABLE";
+            }
+
+            KmsRoute route = inventory.OfficeRoute;
+            if (route.IsAmbiguous)
+            {
+                return "OFFICE_ROUTE_PROVIDER_AMBIGUOUS";
+            }
+
+            if (route.Source != KmsRouteSource.Configured)
+            {
+                return "OFFICE_ROUTE_SOURCE_MISMATCH";
+            }
+
+            if (string.IsNullOrEmpty(route.Host))
+            {
+                return "OFFICE_ROUTE_HOST_MISSING";
+            }
+
+            if (!string.Equals(route.Host, host, StringComparison.OrdinalIgnoreCase))
+            {
+                return "OFFICE_ROUTE_HOST_MISMATCH";
+            }
+
+            if (!route.Port.HasValue)
+            {
+                return "OFFICE_ROUTE_PORT_MISSING";
+            }
+
+            if (route.Port.Value != port)
+            {
+                return "OFFICE_ROUTE_PORT_MISMATCH";
+            }
+
+            return inventory.OfficeEligibility == null || !inventory.OfficeEligibility.IsEligible
+                ? "OFFICE_ELIGIBILITY_CHANGED"
+                : null;
+        }
+
+        private static string GetDnsRouteFailureCode(
+            InventorySnapshot inventory,
+            IList<string> expectedProductIds)
+        {
+            string productFailure = GetProductIdentityFailureCode(inventory, expectedProductIds);
+            if (productFailure != null)
+            {
+                return productFailure;
+            }
+
+            if (!inventory.OfficeRouteIsAuthoritative || inventory.OfficeRoute == null)
+            {
+                return "OFFICE_ROUTE_PROVIDER_UNAVAILABLE";
+            }
+
+            KmsRoute route = inventory.OfficeRoute;
+            if (route.IsAmbiguous)
+            {
+                return "OFFICE_ROUTE_PROVIDER_AMBIGUOUS";
+            }
+
+            if (route.Source == KmsRouteSource.None)
+            {
+                if (!string.IsNullOrEmpty(route.Host))
+                {
+                    return "OFFICE_DNS_ROUTE_MISMATCH";
+                }
+            }
+            else if (route.Source != KmsRouteSource.DnsDiscovered)
+            {
+                return "OFFICE_DNS_ROUTE_MISMATCH";
+            }
+
+            return inventory.OfficeEligibility == null || !inventory.OfficeEligibility.IsEligible
+                ? "OFFICE_ELIGIBILITY_CHANGED"
+                : null;
+        }
+
+        private static string GetProductIdentityFailureCode(
+            InventorySnapshot inventory,
+            IList<string> expectedProductIds)
+        {
+            if (inventory == null || expectedProductIds == null || expectedProductIds.Count == 0)
+            {
+                return "OFFICE_STATE_REREAD_FAILED";
+            }
+
+            HashSet<string> expected = new HashSet<string>(expectedProductIds, StringComparer.OrdinalIgnoreCase);
+            HashSet<string> actual = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ProductLicenseRecord product in inventory.OfficeProducts)
+            {
+                Guid parsed;
+                if (product == null
+                    || product.Channel != LicenseChannel.VolumeKmsClient
+                    || !Guid.TryParse(product.ProductId, out parsed)
+                    || !actual.Add(parsed.ToString("D")))
+                {
+                    return "OFFICE_PRODUCT_SET_CHANGED";
+                }
+            }
+
+            return actual.SetEquals(expected) ? null : "OFFICE_PRODUCT_SET_CHANGED";
+        }
+
+        private static IList<string> GetExactEligibleProductIds(InventorySnapshot inventory)
+        {
+            List<string> identifiers = new List<string>();
+            if (inventory == null)
+            {
+                return identifiers;
+            }
+
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ProductLicenseRecord product in inventory.OfficeProducts)
+            {
+                Guid parsed;
+                if (product == null
+                    || product.Channel != LicenseChannel.VolumeKmsClient
+                    || !Guid.TryParse(product.ProductId, out parsed))
+                {
+                    return new List<string>();
+                }
+
+                string canonical = parsed.ToString("D");
+                if (!seen.Add(canonical))
+                {
+                    return new List<string>();
+                }
+
+                identifiers.Add(canonical);
+            }
+
+            return identifiers;
         }
 
         private static bool IsExplicitRoute(KmsRoute route)
@@ -408,7 +634,7 @@ namespace KmsClientManager
                 return OfficeProcessResult.NotStarted();
             }
 
-            string cscriptPath = Path.Combine(Environment.SystemDirectory, "cscript.exe");
+            string cscriptPath = OfficeCscriptPathSelector.SelectForCurrentSystem(trustedPath);
             if (!File.Exists(cscriptPath))
             {
                 return OfficeProcessResult.NotStarted();
@@ -482,6 +708,48 @@ namespace KmsClientManager
         private static string Quote(string value)
         {
             return "\"" + value.Replace("\"", string.Empty) + "\"";
+        }
+    }
+
+    internal static class OfficeCscriptPathSelector
+    {
+        internal static string SelectForCurrentSystem(string trustedOfficeScriptPath)
+        {
+            return Select(
+                trustedOfficeScriptPath,
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                Environment.SystemDirectory,
+                Environment.Is64BitOperatingSystem);
+        }
+
+        internal static string Select(
+            string officeScriptPath,
+            string programFiles,
+            string programFilesX86,
+            string windowsDirectory,
+            string systemDirectory,
+            bool is64BitOperatingSystem)
+        {
+            RegistryView? view = OfficeRegistryViewSelector.Select(
+                officeScriptPath,
+                programFiles,
+                programFilesX86,
+                is64BitOperatingSystem);
+            if (!view.HasValue
+                || string.IsNullOrWhiteSpace(systemDirectory)
+                || string.IsNullOrWhiteSpace(windowsDirectory))
+            {
+                return string.Empty;
+            }
+
+            if (is64BitOperatingSystem && view.Value == RegistryView.Registry32)
+            {
+                return Path.Combine(windowsDirectory, "SysWOW64", "cscript.exe");
+            }
+
+            return Path.Combine(systemDirectory, "cscript.exe");
         }
     }
 

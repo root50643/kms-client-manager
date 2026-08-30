@@ -4,9 +4,9 @@
 
 KMS Client Manager is a lightweight, portable Windows GUI for inspecting local Windows, Office, Project, Visio, and Microsoft 365 Apps licensing status and for managing the KMS route and activation of an **existing, legitimately licensed Volume KMS Client**.
 
-![KMS Client Manager application window](docs/images/kms-client-manager.jpg)
+![KMS Client Manager application window](docs/images/kms-client-manager-safe-v2.jpg)
 
-> Actual application window. Windows product names may follow the operating system language; the image contains no product keys, account data, or internal KMS host.
+> Sanitized application screenshot; the route and licensing state shown are illustrative. Windows product names may follow the operating system language, and the image contains no product keys, account data, or internal KMS host.
 
 The application uses an English interface and ships as one x64 EXE. It requires no installer and carries no third-party runtime files.
 
@@ -18,7 +18,7 @@ The application uses an English interface and ships as one x64 EXE. It requires 
 - Reads the local Windows name, version, build, license channel, activation state, remaining grace period, and KMS route without administrator rights.
 - Shows recognizable Volume, Retail, MAK, and other channels for Office, Project, and Visio.
 - Shows Microsoft 365 subscription licensing through Microsoft's official `vnextdiag.ps1`; this area is always read-only.
-- Enables change controls only when it finds an unambiguous Volume KMS Client that can be operated on safely.
+- Enables change controls only when it finds an unambiguous Volume KMS Client that can be operated on safely, and never selects an operation target automatically.
 - Sets an organization-provided KMS host and port for Windows, Office, or both, then requests activation.
 - Requests activation with the current route or removes an explicit host to restore DNS discovery.
 - Does not show UAC for ordinary startup or refresh. A single administrator approval is requested only for a change or activation action.
@@ -71,7 +71,7 @@ A self-signed certificate does not improve SmartScreen reputation. If a trusted 
 
 1. Open the EXE directly. The initial status query does not require administrator rights.
 2. Wait for the refresh to finish. The application displays Windows and Office KMS routes, product channels, activation states, and eligibility reasons.
-3. Only eligible `Windows` or `Office` targets can be selected. Retail, OEM, MAK, subscription, mixed, and unreliable installations remain read-only.
+3. Only eligible `Windows` or `Office` targets can be selected, but eligibility means only that the target is technically operable; it is not organization authorization. The application never selects a target automatically. Select only items your organization explicitly instructed you to change. If its instructions apply only to Office, do not select Windows. Retail, OEM, MAK, subscription, mixed, and unreliable installations remain read-only. Refresh retains an existing selection only while the target remains eligible and its product identity is unchanged.
 4. To specify a route, enter the ASCII DNS/FQDN, single-label host name, or IPv4 address supplied by your organization and a port from `1` through `65535`; the default is `1688`. URLs, whitespace, command characters, and IPv6 literals are rejected.
 5. Choose an action:
    - **Set and Activate** sets the host and port, verifies the route, and requests activation.

@@ -4,9 +4,9 @@
 
 KMS Client Manager 是一個輕量、可攜的 Windows 圖形化工具，用來檢視本機 Windows、Office、Project、Visio 與 Microsoft 365 Apps 的授權狀態，並管理**既有合法 Volume KMS Client** 的 KMS 路由與啟用作業。
 
-![KMS Client Manager 程式執行畫面](docs/images/kms-client-manager.jpg)
+![KMS Client Manager 程式執行畫面](docs/images/kms-client-manager-safe-v2.jpg)
 
-> 實際程式執行畫面。Windows 產品名稱可能依作業系統語言顯示；圖片不包含產品金鑰、帳號資料或內部 KMS 主機。
+> 經敏感資料清理的程式介面示意圖；其中路由與授權狀態僅供說明。Windows 產品名稱可能依作業系統語言顯示；圖片不包含產品金鑰、帳號資料或內部 KMS 主機。
 
 程式採用英文介面，發行版本只有一個 x64 EXE，不需要安裝程式，也不會附帶第三方執行期檔案。
 
@@ -18,7 +18,7 @@ KMS Client Manager 是一個輕量、可攜的 Windows 圖形化工具，用來�
 - 不需系統管理員權限即可讀取本機 Windows 名稱、版本、組建、授權通道、啟用狀態、剩餘寬限期與 KMS 路由。
 - 顯示 Office、Project 與 Visio 的 Volume、Retail、MAK 或其他可辨識通道。
 - 透過 Microsoft 官方 `vnextdiag.ps1` 顯示 Microsoft 365 訂閱授權狀態；此區域永遠唯讀。
-- 只在找到明確且可安全操作的 Volume KMS Client 時啟用變更控制項。
+- 只在找到明確且可安全操作的 Volume KMS Client 時啟用變更控制項，且不會自動勾選任何操作目標。
 - 可為 Windows、Office 或兩者設定組織的 KMS 主機與連接埠，並立即要求啟用。
 - 可使用目前路由再次啟用，或移除明確主機設定並恢復 DNS 自動探索。
 - 一般啟動與重新整理不顯示 UAC；只有實際變更或啟用時才要求一次系統管理員核准。
@@ -71,7 +71,7 @@ $actual -ieq $expected
 
 1. 直接開啟 EXE。初次狀態查詢不需要系統管理員權限。
 2. 等待狀態重新整理完成。程式會顯示 Windows 與 Office KMS 路由、產品通道、啟用狀態與可操作原因。
-3. 只有符合條件的 `Windows` 或 `Office` 目標可以勾選。Retail、OEM、MAK、訂閱、混合或無法可靠判斷的安裝均為唯讀。
+3. 只有符合條件的 `Windows` 或 `Office` 目標可以勾選，但「符合條件」只代表技術上可操作，不代表組織已授權變更。程式不會自動勾選目標；請只選擇組織明確要求的項目。若組織提供的操作只針對 Office，請勿勾選 Windows。Retail、OEM、MAK、訂閱、混合或無法可靠判斷的安裝均為唯讀。重新整理只會保留仍符合條件且產品識別未改變的既有選取。
 4. 若要指定 KMS 路由，輸入組織提供的 ASCII DNS/FQDN、單標籤主機名稱或 IPv4 位址，以及 `1–65535` 的連接埠；預設為 `1688`。URL、空白、命令字元與 IPv6 literal 不被接受。
 5. 選擇動作：
    - **Set and Activate**：設定主機／連接埠、驗證路由後要求啟用。

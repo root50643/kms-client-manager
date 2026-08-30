@@ -234,7 +234,8 @@ namespace KmsClientManager
         private const string LocalScopePath = @"\\.\root\cimv2";
         private static readonly TimeSpan WmiTimeout = TimeSpan.FromSeconds(8);
         private const string ServiceQuery =
-            "SELECT KeyManagementServiceMachine, KeyManagementServicePort FROM SoftwareLicensingService";
+            "SELECT Version, KeyManagementServiceMachine, KeyManagementServicePort "
+            + "FROM SoftwareLicensingService";
 
         internal virtual WindowsRouteState ReadRoute()
         {
@@ -352,17 +353,35 @@ namespace KmsClientManager
             InvokeMethodOptions options = new InvokeMethodOptions { Timeout = WmiTimeout };
             using (ManagementBaseObject output = instance.InvokeMethod(methodName, input, options))
             {
-                if (output == null || output["ReturnValue"] == null)
+                object returnValue = null;
+                if (output != null)
                 {
-                    throw new LicensingOperationException(failureCode);
+                    PropertyData property = output.Properties["ReturnValue"];
+                    if (property != null)
+                    {
+                        returnValue = property.Value;
+                    }
                 }
 
-                uint returnValue = Convert.ToUInt32(output["ReturnValue"], CultureInfo.InvariantCulture);
-                if (returnValue != 0)
-                {
-                    throw new LicensingOperationException(
-                        failureCode + "_0x" + returnValue.ToString("X8", CultureInfo.InvariantCulture));
-                }
+                RejectKnownMethodFailure(returnValue, failureCode);
+            }
+        }
+
+        internal static void RejectKnownMethodFailure(object returnValue, string failureCode)
+        {
+            // A Software Protection Platform provider may return without populating
+            // ReturnValue. Absence is therefore indeterminate, not success; every
+            // caller independently verifies the requested route or licensing postcondition.
+            if (returnValue == null || returnValue == DBNull.Value)
+            {
+                return;
+            }
+
+            uint numericReturnValue = Convert.ToUInt32(returnValue, CultureInfo.InvariantCulture);
+            if (numericReturnValue != 0)
+            {
+                throw new LicensingOperationException(
+                    failureCode + "_0x" + numericReturnValue.ToString("X8", CultureInfo.InvariantCulture));
             }
         }
 

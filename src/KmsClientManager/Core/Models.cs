@@ -242,6 +242,7 @@ namespace KmsClientManager
             IList<Microsoft365LicenseRecord> microsoft365Products,
             KmsRoute windowsRoute,
             KmsRoute officeRoute,
+            bool officeRouteIsAuthoritative,
             string officeScriptPath,
             EligibilityInfo windowsEligibility,
             EligibilityInfo officeEligibility,
@@ -254,6 +255,7 @@ namespace KmsClientManager
             Microsoft365Products = Freeze(microsoft365Products);
             WindowsRoute = windowsRoute ?? KmsRoute.DnsDiscovery();
             OfficeRoute = officeRoute ?? KmsRoute.DnsDiscovery();
+            OfficeRouteIsAuthoritative = officeRouteIsAuthoritative;
             OfficeScriptPath = officeScriptPath ?? string.Empty;
             WindowsEligibility = windowsEligibility ?? EligibilityInfo.Ineligible("WINDOWS_UNKNOWN", "Windows eligibility could not be determined.");
             OfficeEligibility = officeEligibility ?? EligibilityInfo.Ineligible("OFFICE_UNKNOWN", "Office eligibility could not be determined.");
@@ -273,6 +275,8 @@ namespace KmsClientManager
         public KmsRoute WindowsRoute { get; private set; }
 
         public KmsRoute OfficeRoute { get; private set; }
+
+        public bool OfficeRouteIsAuthoritative { get; private set; }
 
         public string OfficeScriptPath { get; private set; }
 

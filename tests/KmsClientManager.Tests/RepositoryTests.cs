@@ -11,6 +11,7 @@ namespace KmsClientManager.Tests
         internal static void Register(TestSuite suite)
         {
             suite.Add("WMI queries use explicit projections", UsesExplicitWmiQueries);
+            suite.Add("Windows service action query projects its instance key", ProjectsWindowsServiceInstanceKey);
             suite.Add("WMI product queries include installed unlicensed clients without key fields", IncludesInstalledUnlicensedProducts);
             suite.Add("Source never queries or stores product-key fields", ExcludesProductKeyFields);
             suite.Add("Office action source contains only approved OSPP switches", RestrictsOsppSwitches);
@@ -26,10 +27,21 @@ namespace KmsClientManager.Tests
 
         private static void UsesExplicitWmiQueries()
         {
-            string source = ReadProjectFile("src", "KmsClientManager", "Core", "LicenseInventoryReader.cs");
-            AssertEx.DoesNotContain("SELECT *", source);
-            AssertEx.Contains("SELECT Caption, Version, BuildNumber", source);
-            AssertEx.Contains("SELECT ID, ApplicationID, Name, Description", source);
+            string inventorySource = ReadProjectFile("src", "KmsClientManager", "Core", "LicenseInventoryReader.cs");
+            string actionSource = ReadProjectFile("src", "KmsClientManager", "Actions", "WindowsLicensingActions.cs");
+            AssertEx.DoesNotContain("SELECT *", inventorySource);
+            AssertEx.DoesNotContain("SELECT *", actionSource);
+            AssertEx.Contains("SELECT Caption, Version, BuildNumber", inventorySource);
+            AssertEx.Contains("SELECT ID, ApplicationID, Name, Description", inventorySource);
+        }
+
+        private static void ProjectsWindowsServiceInstanceKey()
+        {
+            string source = ReadProjectFile("src", "KmsClientManager", "Actions", "WindowsLicensingActions.cs");
+            AssertEx.Contains(
+                "SELECT Version, KeyManagementServiceMachine, KeyManagementServicePort",
+                source);
+            AssertEx.Contains("FROM SoftwareLicensingService", source);
         }
 
         private static void IncludesInstalledUnlicensedProducts()
@@ -111,7 +123,7 @@ namespace KmsClientManager.Tests
 
         private static void ChecksReadmeApplicationImage()
         {
-            const string imageTarget = "docs/images/kms-client-manager.jpg";
+            const string imageTarget = "docs/images/kms-client-manager-safe-v2.jpg";
             const long maximumImageBytes = 300L * 1024L;
 
             AssertMarkdownImage(
@@ -123,7 +135,7 @@ namespace KmsClientManager.Tests
                 imageTarget,
                 "README.en.md must show the application image.");
 
-            string imagePath = Path.Combine(ProjectRoot(), "docs", "images", "kms-client-manager.jpg");
+            string imagePath = Path.Combine(ProjectRoot(), "docs", "images", "kms-client-manager-safe-v2.jpg");
             AssertEx.True(File.Exists(imagePath), "The README application image was not found: " + imagePath);
 
             FileInfo image = new FileInfo(imagePath);
