@@ -1,0 +1,47 @@
+# Visual Studio and editor state
+.vs/
+.vscode/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+
+# Build and test output
+**/bin/
+**/obj/
+dist/
+artifacts/
+TestResults/
+coverage/
+*.trx
+*.coverage
+*.coveragexml
+*.pdb
+*.dll
+*.exe
+*.nupkg
+*.snupkg
+
+# Local packages, caches, and logs
+packages/
+.nuget/
+*.cache
+*.log
+*.tmp
+*.bak
+
+# Signing material and local secrets
+*.pfx
+*.p12
+*.key
+*.snk
+.env
+.env.*
+
+# Archives and operating-system files
+KMS-legacy-source-*.zip
+*.zip
+Thumbs.db
+.DS_Store

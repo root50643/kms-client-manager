@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      CI: "true"
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install the pinned .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: "10.0.400"
+
+      - name: Validate release tag
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+              throw "Release tags must use exact vMAJOR.MINOR.PATCH syntax: $tag"
+          }
+
+          $version = $tag.Substring(1)
+          "RELEASE_TAG=$tag" | Out-File -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Append
+          "RELEASE_VERSION=$version" | Out-File -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build and test tagged version
+        shell: pwsh
+        run: ./build.ps1 -Version $env:RELEASE_VERSION -KeepBuildOutput
+
+      - name: Prepare versioned EXE and SHA-256 checksum
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $dist = Join-Path $PWD 'dist'
+          $source = Join-Path $dist 'KmsClientManager.exe'
+          if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+              throw "The verified release executable was not found: $source"
+          }
+
+          $fileName = "KmsClientManager-$env:RELEASE_TAG-win-x64.exe"
+          $releaseExe = Join-Path $dist $fileName
+          Move-Item -LiteralPath $source -Destination $releaseExe
+
+          $checksumPath = Join-Path $dist 'SHA256SUMS.txt'
+          $hash = (Get-FileHash -LiteralPath $releaseExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $fileName" | Set-Content -LiteralPath $checksumPath -Encoding ascii
+
+          "RELEASE_EXE=$releaseExe" | Out-File -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Append
+          "RELEASE_CHECKSUM=$checksumPath" | Out-File -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @'
+          > [!WARNING]
+          > This EXE is currently unsigned and may trigger Microsoft Defender SmartScreen or be blocked by organization policy. Download it only from this Release and verify `SHA256SUMS.txt`. SHA-256 checks file integrity but does not replace an Authenticode signature. Do not disable security policy to run it.
+          '@
+
+          gh release create $env:RELEASE_TAG `
+            $env:RELEASE_EXE `
+            $env:RELEASE_CHECKSUM `
+            --verify-tag `
+            --generate-notes `
+            --notes $notes `
+            --title "KMS Client Manager $env:RELEASE_TAG"

@@ -1,0 +1,91 @@
+name: Bug report
+description: Report a reproducible problem without exposing licensing or organization data.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form only for authorized, legitimate licensing administration. Do not post product keys, credentials, email addresses, tenant identifiers, internal host names or IP addresses, organization names, or raw licensing output. Report security vulnerabilities privately through the Security tab.
+  - type: checkboxes
+    id: authorization
+    attributes:
+      label: Authorization and data safety
+      options:
+        - label: I am authorized to inspect or manage the affected computer.
+          required: true
+        - label: This report does not request a licensing bypass, product key, or public KMS host.
+          required: true
+        - label: I removed internal endpoints, identities, keys, and other sensitive data.
+          required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: KMS Client Manager version
+      description: Use the version shown in the Release file name or EXE properties.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows_version
+    attributes:
+      label: Windows edition and build
+      placeholder: Windows 11 Enterprise, build 26100, x64
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Status refresh
+        - Windows licensing
+        - Office, Project, or Visio licensing
+        - Microsoft 365 read-only status
+        - KMS endpoint validation
+        - UAC or elevated operation
+        - Route verification or rollback
+        - Build or test
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Use placeholders such as `<kms-host>` for any internal value.
+      placeholder: |
+        1. Open the application.
+        2. Select ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include sanitized error codes or screenshots only. Do not paste raw licensing output.
+    validations:
+      required: true
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional sanitized context
+      description: Mention the license channel in general terms if relevant, such as Volume KMS Client, Retail, MAK, or Subscription.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Final checks
+      options:
+        - label: I reproduced this with the latest official release or current source.
+          required: true
+        - label: I searched existing issues for the same problem.
+          required: true

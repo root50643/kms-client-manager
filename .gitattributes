@@ -1,0 +1,11 @@
+* text=auto eol=lf
+
+*.sln text eol=crlf
+*.exe binary
+*.dll binary
+*.pdb binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.zip binary
