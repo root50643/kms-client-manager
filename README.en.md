@@ -4,6 +4,10 @@
 
 KMS Client Manager is a lightweight, portable Windows GUI for inspecting local Windows, Office, Project, Visio, and Microsoft 365 Apps licensing status and for managing the KMS route and activation of an **existing, legitimately licensed Volume KMS Client**.
 
+![KMS Client Manager application window](docs/images/kms-client-manager.jpg)
+
+> Actual application window. Windows product names may follow the operating system language; the image contains no product keys, account data, or internal KMS host.
+
 The application uses an English interface and ships as one x64 EXE. It requires no installer and carries no third-party runtime files.
 
 > [!IMPORTANT]

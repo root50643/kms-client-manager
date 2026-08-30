@@ -4,6 +4,10 @@
 
 KMS Client Manager 是一個輕量、可攜的 Windows 圖形化工具，用來檢視本機 Windows、Office、Project、Visio 與 Microsoft 365 Apps 的授權狀態，並管理**既有合法 Volume KMS Client** 的 KMS 路由與啟用作業。
 
+![KMS Client Manager 程式執行畫面](docs/images/kms-client-manager.jpg)
+
+> 實際程式執行畫面。Windows 產品名稱可能依作業系統語言顯示；圖片不包含產品金鑰、帳號資料或內部 KMS 主機。
+
 程式採用英文介面，發行版本只有一個 x64 EXE，不需要安裝程式，也不會附帶第三方執行期檔案。
 
 > [!IMPORTANT]

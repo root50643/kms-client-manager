@@ -17,6 +17,7 @@ namespace KmsClientManager.Tests
             suite.Add("Trusted tool source rejects reparse points", ChecksReparsePoints);
             suite.Add("Application and GitHub surface text is English", ChecksEnglishSurfaceText);
             suite.Add("Bilingual documentation links remain navigable", ChecksBilingualDocumentationLinks);
+            suite.Add("README application image remains available and bounded", ChecksReadmeApplicationImage);
             suite.Add("GitHub Actions references are immutable", ChecksPinnedActions);
             suite.Add("CI and release workflows preserve publication boundaries", ChecksWorkflowPolicy);
             suite.Add("Projects use one exact build-only NuGet dependency", ChecksDependencyPolicy);
@@ -108,6 +109,43 @@ namespace KmsClientManager.Tests
             AssertMarkdownLink(englishMaintenance, "MAINTENANCE.md", "MAINTENANCE.en.md must link to the Traditional Chinese maintenance manual.");
         }
 
+        private static void ChecksReadmeApplicationImage()
+        {
+            const string imageTarget = "docs/images/kms-client-manager.jpg";
+            const long maximumImageBytes = 300L * 1024L;
+
+            AssertMarkdownImage(
+                ReadProjectFile("README.md"),
+                imageTarget,
+                "README.md must show the application image.");
+            AssertMarkdownImage(
+                ReadProjectFile("README.en.md"),
+                imageTarget,
+                "README.en.md must show the application image.");
+
+            string imagePath = Path.Combine(ProjectRoot(), "docs", "images", "kms-client-manager.jpg");
+            AssertEx.True(File.Exists(imagePath), "The README application image was not found: " + imagePath);
+
+            FileInfo image = new FileInfo(imagePath);
+            AssertEx.True(image.Length > 0, "The README application image must not be empty.");
+            AssertEx.True(
+                image.Length <= maximumImageBytes,
+                "The README application image must not exceed 300 KiB.");
+
+            byte[] signature = new byte[3];
+            using (FileStream stream = File.OpenRead(imagePath))
+            {
+                AssertEx.Equal(
+                    signature.Length,
+                    stream.Read(signature, 0, signature.Length),
+                    "The README application image is too short to be a JPEG.");
+            }
+
+            AssertEx.True(
+                signature[0] == 0xff && signature[1] == 0xd8 && signature[2] == 0xff,
+                "The README application image does not have a JPEG signature.");
+        }
+
         private static void ChecksPinnedActions()
         {
             string workflowRoot = Path.Combine(ProjectRoot(), ".github", "workflows");
@@ -189,6 +227,12 @@ namespace KmsClientManager.Tests
         {
             string pattern = @"\[[^\]\r\n]+\]\(\s*(?:\./)?" + Regex.Escape(target) + @"(?:#[^\)\s]+)?\s*\)";
             AssertEx.True(Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), message);
+        }
+
+        private static void AssertMarkdownImage(string text, string target, string message)
+        {
+            string pattern = @"!\[[^\]\r\n]*\]\(\s*(?:\./)?" + Regex.Escape(target) + @"\s*\)";
+            AssertEx.True(Regex.IsMatch(text, pattern, RegexOptions.CultureInvariant), message);
         }
 
         private static string ReadAllFiles(string root, string pattern)
